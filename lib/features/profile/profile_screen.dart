@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
+import '../../core/security/android_widget_service.dart';
 import '../../core/security/envelope_backup_crypto.dart';
 import '../../core/security/local_key_manager.dart';
 import '../../core/security/reminder_alarm_service.dart';
@@ -19,6 +21,7 @@ import '../cloud_sync/saf_backup_service.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import '../github_updater/github_updater_service.dart';
 import '../github_updater/update_sheet.dart';
+import '../health_alerts/gynecological_pdf_service.dart';
 
 /// Pestaña Perfil: privacidad, biometría, temas WCAG AA, métodos anticonceptivos,
 /// alarmas exactas persistentes, Google Drive appDataFolder + SAF, OTA y borrado total.
@@ -107,7 +110,14 @@ class ProfileScreen extends ConsumerWidget {
                   title: const Text('Tema visual'),
                   subtitle: Text(_themeLabel(profile.temaVisual)),
                   trailing: DropdownButton<String>(
-                    value: profile.temaVisual,
+                    value: const [
+                      'lua_clasico',
+                      'lavanda_serena',
+                      'bosque_menta',
+                      'modo_nocturno',
+                    ].contains(profile.temaVisual)
+                        ? profile.temaVisual
+                        : 'lua_clasico',
                     underline: const SizedBox.shrink(),
                     items: const [
                       DropdownMenuItem(value: 'lua_clasico', child: Text('Lúa Clásico')),
@@ -204,6 +214,12 @@ class ProfileScreen extends ConsumerWidget {
                       profile.id,
                       PerfilUsuariaCompanion(modoDiscreto: Value(v)),
                     );
+                    final analysis = ref.read(cycleAnalysisProvider);
+                    await AndroidWidgetService.syncFromAnalysis(
+                      analysis: analysis,
+                      discreetMode: v,
+                      discreetText: profile.textoWidgetDiscreto,
+                    );
                   },
                 ),
               ],
@@ -249,20 +265,39 @@ class ProfileScreen extends ConsumerWidget {
                     )
                   else
                     for (final r in reminders)
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text('${_reminderTypeLabel(r.tipo)} · ${r.horaLocal}'),
-                        subtitle: Text('Texto discreto: "${r.textoDiscreto}"'),
-                        value: r.activo,
-                        onChanged: (v) async {
-                          final db = ref.read(appDatabaseProvider);
-                          await (db.update(db.recordatoriosProgramados)
-                                ..where((t) => t.id.equals(r.id)))
-                              .write(RecordatoriosProgramadosCompanion(activo: Value(v)));
-                          await ReminderAlarmService(
-                            biometricLockService: ref.read(biometricLockServiceProvider),
-                          ).syncFromDatabase(db);
-                        },
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('${_reminderTypeLabel(r.tipo)} · ${r.horaLocal}'),
+                              subtitle: Text('Texto discreto: "${r.textoDiscreto}"'),
+                              value: r.activo,
+                              onChanged: (v) async {
+                                final db = ref.read(appDatabaseProvider);
+                                await (db.update(db.recordatoriosProgramados)
+                                      ..where((t) => t.id.equals(r.id)))
+                                    .write(RecordatoriosProgramadosCompanion(activo: Value(v)));
+                                await ReminderAlarmService(
+                                  biometricLockService: ref.read(biometricLockServiceProvider),
+                                ).syncFromDatabase(db);
+                              },
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Eliminar recordatorio',
+                            icon: const Icon(Icons.delete_outline_rounded),
+                            onPressed: () async {
+                              final db = ref.read(appDatabaseProvider);
+                              await (db.delete(db.recordatoriosProgramados)
+                                    ..where((t) => t.id.equals(r.id)))
+                                  .go();
+                              await ReminderAlarmService(
+                                biometricLockService: ref.read(biometricLockServiceProvider),
+                              ).syncFromDatabase(db);
+                            },
+                          ),
+                        ],
                       ),
                 ],
               ),
@@ -293,7 +328,17 @@ class ProfileScreen extends ConsumerWidget {
                       FilledButton.tonalIcon(
                         onPressed: () => _connectAndConfigureDrive(context, ref),
                         icon: const Icon(Icons.cloud_upload_outlined),
-                        label: const Text('Google Drive'),
+                        label: const Text('Respaldar en Drive'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _restoreFromDrive(context, ref),
+                        icon: const Icon(Icons.cloud_download_outlined),
+                        label: const Text('Restaurar Drive'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _disconnectDrive(context, ref),
+                        icon: const Icon(Icons.link_off_rounded),
+                        label: const Text('Desvincular Drive'),
                       ),
                       OutlinedButton.icon(
                         onPressed: () => _exportSaf(context, ref),
@@ -377,6 +422,10 @@ class ProfileScreen extends ConsumerWidget {
     await (db.update(db.perfilUsuaria)..where((t) => t.id.equals(id))).write(companion);
   }
 
+  void _disposeControllerLater(TextEditingController controller) {
+    Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
+  }
+
   Future<void> _switchGoalMode(
     BuildContext context,
     WidgetRef ref,
@@ -385,6 +434,30 @@ class ProfileScreen extends ConsumerWidget {
     UserGoalMode next,
   ) async {
     final db = ref.read(appDatabaseProvider);
+    final todayIso = LocalDateUtil.todayIso();
+
+    String? newPregnancyFum;
+    if (next == UserGoalMode.embarazo) {
+      final existing = await (db.select(db.seguimientoEmbarazo)
+            ..where((t) => t.etapa.equals('gestacion'))
+            ..orderBy([(t) => OrderingTerm.desc(t.idEmbarazo)])
+            ..limit(1))
+          .getSingleOrNull();
+      if (existing == null) {
+        if (!context.mounted) return;
+        final today = LocalDateUtil.parseUtc(todayIso);
+        final picked = await showDatePicker(
+          context: context,
+          initialDate: today.subtract(const Duration(days: 28)),
+          firstDate: today.subtract(const Duration(days: 294)),
+          lastDate: today,
+          helpText: 'Fecha de tu última menstruación (FUM)',
+        );
+        if (picked == null) return;
+        newPregnancyFum = LocalDateUtil.toIso(picked);
+      }
+    }
+
     // Si sale de un anticonceptivo hormonal hacia ciclo natural, activar calibración de 3 ciclos
     final leavingHormonal = prev.isHormonalSuppressed && !next.isHormonalSuppressed;
     await _updateProfile(
@@ -393,23 +466,50 @@ class ProfileScreen extends ConsumerWidget {
       PerfilUsuariaCompanion(
         modoObjetivo: Value(next.toDb()),
         fechaSalidaHormonal: leavingHormonal
-            ? Value(LocalDateUtil.todayIso())
+            ? Value(todayIso)
             : const Value.absent(),
       ),
     );
 
-    if (next == UserGoalMode.embarazo) {
-      final existing = await (db.select(db.seguimientoEmbarazo)
-            ..where((t) => t.etapa.equals('gestacion')))
-          .getSingleOrNull();
-      if (existing == null) {
-        await db.into(db.seguimientoEmbarazo).insert(
-              SeguimientoEmbarazoCompanion.insert(
-                fumReferencia: LocalDateUtil.addDays(LocalDateUtil.todayIso(), -35),
-                etapa: const Value('gestacion'),
-              ),
-            );
-      }
+    if (newPregnancyFum != null) {
+      await db.into(db.seguimientoEmbarazo).insert(
+            SeguimientoEmbarazoCompanion.insert(
+              fumReferencia: newPregnancyFum,
+              etapa: const Value('gestacion'),
+            ),
+          );
+    }
+
+    final isContraceptiveMode = next == UserGoalMode.hormonalConPausa ||
+        next == UserGoalMode.hormonalContinuo ||
+        next == UserGoalMode.hormonalLargaDuracion ||
+        next == UserGoalMode.diuCobre;
+
+    if (leavingHormonal || !isContraceptiveMode) {
+      await (db.update(db.configuracionAnticonceptivo)
+            ..where((t) => t.activo.equals(true)))
+          .write(const ConfiguracionAnticonceptivoCompanion(activo: Value(false)));
+    } else {
+      await (db.update(db.configuracionAnticonceptivo)
+            ..where((t) => t.activo.equals(true)))
+          .write(const ConfiguracionAnticonceptivoCompanion(activo: Value(false)));
+      final (metodo, diasActivos, diasPausa, ventanaHoras) = switch (next) {
+        UserGoalMode.hormonalConPausa => ('pastilla_combinada', 21, 7, 12),
+        UserGoalMode.hormonalContinuo => ('minipildora', 28, 0, 3),
+        UserGoalMode.hormonalLargaDuracion => ('implante', 1095, 0, 24),
+        UserGoalMode.diuCobre => ('diu_cobre', 1825, 0, 24),
+        _ => ('pastilla_combinada', 21, 7, 12),
+      };
+      await db.into(db.configuracionAnticonceptivo).insert(
+            ConfiguracionAnticonceptivoCompanion.insert(
+              metodo: metodo,
+              fechaInicio: todayIso,
+              diasActivos: Value(diasActivos),
+              diasPausa: Value(diasPausa),
+              ventanaOlvidoHoras: Value(ventanaHoras),
+              activo: const Value(true),
+            ),
+          );
     }
 
     if (leavingHormonal && context.mounted) {
@@ -433,40 +533,43 @@ class ProfileScreen extends ConsumerWidget {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
           title: const Text('Nuevo recordatorio discreto'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                value: tipo,
-                decoration: const InputDecoration(labelText: 'Tipo'),
-                items: const [
-                  DropdownMenuItem(value: 'anticonceptivo', child: Text('Anticonceptivo')),
-                  DropdownMenuItem(value: 'periodo', child: Text('Inicio de periodo')),
-                  DropdownMenuItem(value: 'acido_folico', child: Text('Ácido fólico')),
-                  DropdownMenuItem(value: 'hierro', child: Text('Suplemento de hierro')),
-                  DropdownMenuItem(value: 'mamas', child: Text('Conocimiento de mamas (días 7–10)')),
-                ],
-                onChanged: (v) => setState(() => tipo = v ?? 'anticonceptivo'),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final picked = await showTimePicker(context: ctx, initialTime: time);
-                  if (picked != null) setState(() => time = picked);
-                },
-                icon: const Icon(Icons.access_time_rounded),
-                label: Text(
-                  'Hora: ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  value: tipo,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Tipo'),
+                  items: const [
+                    DropdownMenuItem(value: 'anticonceptivo', child: Text('Anticonceptivo')),
+                    DropdownMenuItem(value: 'periodo', child: Text('Inicio de periodo')),
+                    DropdownMenuItem(value: 'acido_folico', child: Text('Ácido fólico')),
+                    DropdownMenuItem(value: 'hierro', child: Text('Suplemento de hierro')),
+                    DropdownMenuItem(value: 'mamas', child: Text('Conocimiento de mamas (días 7–10)')),
+                  ],
+                  onChanged: (v) => setState(() => tipo = v ?? 'anticonceptivo'),
                 ),
-              ),
-              const SizedBox(height: 12),
-              IncognitoTextField(
-                controller: discreetCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Texto en pantalla bloqueada',
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final picked = await showTimePicker(context: ctx, initialTime: time);
+                    if (picked != null) setState(() => time = picked);
+                  },
+                  icon: const Icon(Icons.access_time_rounded),
+                  label: Text(
+                    'Hora: ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                IncognitoTextField(
+                  controller: discreetCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Texto en pantalla bloqueada',
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -481,6 +584,8 @@ class ProfileScreen extends ConsumerWidget {
         ),
       ),
     );
+    final discreetText = discreetCtrl.text.trim();
+    _disposeControllerLater(discreetCtrl);
     if (save != true) return;
 
     final alarmSvc = ReminderAlarmService(
@@ -499,7 +604,9 @@ class ProfileScreen extends ConsumerWidget {
           RecordatoriosProgramadosCompanion.insert(
             tipo: tipo,
             horaLocal: hhmm,
-            textoDiscreto: Value(discreetCtrl.text.trim()),
+            textoDiscreto: Value(
+              discreetText.isEmpty ? 'Lúa: tienes una nota nueva' : discreetText,
+            ),
           ),
         );
     await alarmSvc.syncFromDatabase(db);
@@ -522,22 +629,24 @@ class ProfileScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Respaldo en Google Drive'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Se guardará en el espacio oculto appDataFolder cifrado de extremo a extremo. Si olvidas tu contraseña y tu código de recuperación no habrá forma técnica de abrir las copias.',
-            ),
-            const SizedBox(height: 12),
-            IncognitoTextField(
-              controller: passCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Contraseña de respaldo (mín. 8 caracteres)',
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Se guardará en el espacio oculto appDataFolder cifrado de extremo a extremo. Si olvidas tu contraseña y tu código de recuperación no habrá forma técnica de abrir las copias.',
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              IncognitoTextField(
+                controller: passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Contraseña de respaldo (mín. 8 caracteres)',
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -552,7 +661,7 @@ class ProfileScreen extends ConsumerWidget {
       ),
     );
     final password = passCtrl.text;
-    passCtrl.dispose();
+    _disposeControllerLater(passCtrl);
     if (proceed != true) return;
     if (password.length < 8 || password.trim().isEmpty) {
       if (context.mounted) {
@@ -586,26 +695,28 @@ class ProfileScreen extends ConsumerWidget {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Guarda tu código de recuperación'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                res.uploaded
-                    ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
-                    : 'Cifrado configurado localmente; el respaldo se subirá al completar la sesión OAuth.',
-              ),
-              const SizedBox(height: 12),
-              SelectableText(
-                res.recoveryCode,
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
-                style: TextStyle(fontSize: 12),
-              ),
-            ],
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  res.uploaded
+                      ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
+                      : 'Cifrado configurado localmente; el respaldo se subirá al completar la sesión OAuth.',
+                ),
+                const SizedBox(height: 12),
+                SelectableText(
+                  res.recoveryCode,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -632,6 +743,151 @@ class ProfileScreen extends ConsumerWidget {
     }
   }
 
+  Future<void> _restoreFromDrive(BuildContext context, WidgetRef ref) async {
+    final drive = GoogleDriveBackupService(
+      db: ref.read(appDatabaseProvider),
+      keyManager: ref.read(localKeyManagerProvider),
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    );
+
+    final secretCtrl = TextEditingController();
+    var useRecovery = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Restaurar desde Google Drive'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Se descargará tu copia cifrada más reciente en appDataFolder y reemplazará el historial local.',
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Usar código de recuperación'),
+                  value: useRecovery,
+                  onChanged: (v) => setState(() => useRecovery = v),
+                ),
+                IncognitoTextField(
+                  controller: secretCtrl,
+                  obscureText: !useRecovery,
+                  decoration: InputDecoration(
+                    labelText: useRecovery ? 'Código LUA-XXXX-...' : 'Contraseña de respaldo',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Restaurar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final secret = secretCtrl.text;
+    _disposeControllerLater(secretCtrl);
+    if (ok != true || secret.isEmpty) return;
+
+    try {
+      final connected = await drive.connectGoogleAccount();
+      if (!connected) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Se canceló la conexión con Google Drive.'),
+            ),
+          );
+        }
+        return;
+      }
+
+      await drive.restoreLatestFromDrive(
+        secret: secret,
+        useRecoveryCode: useRecovery,
+      );
+
+      final db = ref.read(appDatabaseProvider);
+      final restoredProfile = await db.ensureDefaultProfile();
+      await ScreenSecurityService.setFlagSecure(restoredProfile.pantallaSegura);
+      await ReminderAlarmService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).syncFromDatabase(db);
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Historial restaurado desde Google Drive con éxito.'),
+          ),
+        );
+      }
+    } on BackupDecryptionException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              msg.isNotEmpty
+                  ? msg
+                  : 'No se pudo restaurar desde Google Drive. Verifica tu conexión y contraseña.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _disconnectDrive(BuildContext context, WidgetRef ref) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Desvincular Google Drive'),
+        content: const Text(
+          'Se cerrará la sesión de Google Drive y se desactivarán los respaldos automáticos en la nube. Tus datos locales en este teléfono no se borrarán.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Desvincular'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final drive = GoogleDriveBackupService(
+      db: ref.read(appDatabaseProvider),
+      keyManager: ref.read(localKeyManagerProvider),
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    );
+    await drive.disconnectGoogleAccount();
+    await GoogleDriveBackupService.cancelBackgroundSchedule();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cuenta de Google Drive desvinculada.')),
+      );
+    }
+  }
+
   Future<void> _exportSaf(BuildContext context, WidgetRef ref) async {
     final passCtrl = TextEditingController();
     final recovery = EnvelopeBackupCrypto.generateRecoveryCode();
@@ -639,20 +895,38 @@ class ProfileScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Exportar archivo cifrado (.luabackup)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            IncognitoTextField(
-              controller: passCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Contraseña (mín. 8 caracteres)'),
-            ),
-            const SizedBox(height: 12),
-            const Text('Código de recuperación (guárdalo fuera del celular):'),
-            const SizedBox(height: 4),
-            SelectableText(recovery, style: const TextStyle(fontWeight: FontWeight.w700)),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              IncognitoTextField(
+                controller: passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Contraseña (mín. 8 caracteres)'),
+              ),
+              const SizedBox(height: 12),
+              const Text('Código de recuperación (guárdalo fuera del celular):'),
+              const SizedBox(height: 4),
+              SelectableText(recovery, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () async {
+                  await ScreenSecurityService.copySensitiveText(
+                    recovery,
+                    label: 'Código de recuperación Lúa',
+                  );
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(content: Text('Código de recuperación copiado.')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.copy_rounded, size: 18),
+                label: const Text('Copiar código'),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
@@ -661,7 +935,7 @@ class ProfileScreen extends ConsumerWidget {
       ),
     );
     final password = passCtrl.text;
-    passCtrl.dispose();
+    _disposeControllerLater(passCtrl);
     if (ok != true) return;
     if (password.length < 8 || password.trim().isEmpty) {
       if (context.mounted) {
@@ -730,23 +1004,25 @@ class ProfileScreen extends ConsumerWidget {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
           title: const Text('Restaurar respaldo .luabackup'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Usar código de recuperación'),
-                value: useRecovery,
-                onChanged: (v) => setState(() => useRecovery = v),
-              ),
-              IncognitoTextField(
-                controller: secretCtrl,
-                obscureText: !useRecovery,
-                decoration: InputDecoration(
-                  labelText: useRecovery ? 'Código LUA-XXXX-...' : 'Contraseña',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Usar código de recuperación'),
+                  value: useRecovery,
+                  onChanged: (v) => setState(() => useRecovery = v),
                 ),
-              ),
-            ],
+                IncognitoTextField(
+                  controller: secretCtrl,
+                  obscureText: !useRecovery,
+                  decoration: InputDecoration(
+                    labelText: useRecovery ? 'Código LUA-XXXX-...' : 'Contraseña',
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
@@ -756,7 +1032,7 @@ class ProfileScreen extends ConsumerWidget {
       ),
     );
     final secret = secretCtrl.text;
-    secretCtrl.dispose();
+    _disposeControllerLater(secretCtrl);
     if (ok != true || secret.isEmpty) return;
 
     try {
@@ -859,16 +1135,18 @@ class ProfileScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Confirmación final'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
-            const SizedBox(height: 10),
-            IncognitoTextField(
-              controller: confirmCtrl,
-              decoration: const InputDecoration(hintText: 'BORRAR'),
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
+              const SizedBox(height: 10),
+              IncognitoTextField(
+                controller: confirmCtrl,
+                decoration: const InputDecoration(hintText: 'BORRAR'),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
@@ -879,12 +1157,27 @@ class ProfileScreen extends ConsumerWidget {
         ],
       ),
     );
+    _disposeControllerLater(confirmCtrl);
     if (step2 != true) return;
 
     final db = ref.read(appDatabaseProvider);
+    final keyManager = ref.read(localKeyManagerProvider);
+    await GoogleDriveBackupService(
+      db: db,
+      keyManager: keyManager,
+    ).disconnectGoogleAccount();
+    await GoogleDriveBackupService.cancelBackgroundSchedule();
     await db.wipeAllUserData();
-    await ref.read(localKeyManagerProvider).clearCloudAndBackupKeys();
+    await keyManager.clearCloudAndBackupKeys();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('lua_preconception_checklist_v1');
+      await prefs.remove('lua_ota_last_check_ms');
+    } catch (_) {}
+    await GynecologicalPdfService.cleanupResidualPdfs();
     await ReminderAlarmService().syncFromDatabase(db);
+    await AndroidWidgetService.resetToDiscreet();
+    await ScreenSecurityService.setFlagSecure(true);
     if (context.mounted) {
       context.go('/onboarding');
     }

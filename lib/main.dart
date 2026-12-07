@@ -14,6 +14,7 @@ import 'core/theme/lua_theme.dart';
 import 'features/cloud_sync/google_drive_backup_service.dart';
 import 'features/cycle_engine/models/cycle_models.dart';
 import 'features/github_updater/github_updater_service.dart';
+import 'features/health_alerts/gynecological_pdf_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,55 +25,38 @@ Future<void> _bootstrapAndRunApp() async {
   final keyManager = LocalKeyManager();
   final biometricLock = BiometricLockService();
 
-  // 1. Limpiar APKs residuales de actualizaciones OTA previas
+  // 1. Limpiar APKs residuales de OTA y PDFs temporales sin cifrar de sesiones previas
   final updater = GithubUpdaterService(biometricLockService: biometricLock);
   await updater.cleanupResidualApks();
+  await GynecologicalPdfService.cleanupResidualPdfs();
 
+  AppDatabase db;
+  PerfilUsuariaData profile;
   try {
     final dbExists = await AppDatabase.databaseFileExists();
     final dbKeyHex = await keyManager.getOrCreateDatabaseKeyHex(
       databaseFileExists: dbExists,
     );
-    final db = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
-    final profile = await db.ensureDefaultProfile();
-    await ScreenSecurityService.setFlagSecure(profile.pantallaSegura);
-
-    // 2. Re-sincronizar alarmas nativas y programar respaldo diario en segundo plano
-    await ReminderAlarmService(biometricLockService: biometricLock)
-        .syncFromDatabase(db);
-    try {
-      await GoogleDriveBackupService.registerBackgroundSchedule(wifiOnly: true);
-    } catch (_) {
-      // Ignorar si la plataforma de pruebas no soporta WorkManager
-    }
-
-    runApp(
-      ProviderScope(
-        overrides: [
-          appDatabaseProvider.overrideWithValue(db),
-          localKeyManagerProvider.overrideWithValue(keyManager),
-          biometricLockServiceProvider.overrideWithValue(biometricLock),
-        ],
-        child: LuaApp(
-          initialOnboardingCompleted: profile.onboardingCompletado,
-          initialBiometricLocked: profile.bloqueoBiometrico,
-        ),
-      ),
-    );
+    db = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
+    profile = await db.ensureDefaultProfile();
   } on SqlCipherUnavailableException catch (e) {
     runApp(_FatalEncryptionErrorApp(message: e.message));
+    return;
   } on DatabaseKeyMissingException catch (e) {
     runApp(
       _DatabaseRecoveryApp(
+        key: UniqueKey(),
         title: 'Llave de cifrado no disponible',
         message: e.message,
         keyManager: keyManager,
         onResetConfirmed: _resetLocalDatabaseAndRestart,
       ),
     );
+    return;
   } catch (_) {
     runApp(
       _DatabaseRecoveryApp(
+        key: UniqueKey(),
         title: 'No se pudo abrir la base cifrada',
         message:
             'El almacén seguro de Android o el archivo local de la base de datos no respondió '
@@ -82,7 +66,42 @@ Future<void> _bootstrapAndRunApp() async {
         onResetConfirmed: _resetLocalDatabaseAndRestart,
       ),
     );
+    return;
   }
+
+  // 2. Servicios auxiliares no fatales (nunca deben disparar la pantalla de reinicio de BD)
+  try {
+    await ScreenSecurityService.setFlagSecure(profile.pantallaSegura);
+  } catch (_) {}
+  try {
+    await ReminderAlarmService(biometricLockService: biometricLock)
+        .syncFromDatabase(db);
+  } catch (_) {}
+  try {
+    final cloudState = await (db.select(db.estadoRespaldoNube)
+          ..where((t) => t.proveedor.equals('google_drive'))
+          ..limit(1))
+        .getSingleOrNull();
+    await GoogleDriveBackupService.registerBackgroundSchedule(
+      wifiOnly: cloudState?.respaldoAutomaticoWifi ?? true,
+    );
+  } catch (_) {
+    // Ignorar si la plataforma de pruebas no soporta WorkManager
+  }
+
+  runApp(
+    ProviderScope(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        localKeyManagerProvider.overrideWithValue(keyManager),
+        biometricLockServiceProvider.overrideWithValue(biometricLock),
+      ],
+      child: LuaApp(
+        initialOnboardingCompleted: profile.onboardingCompletado,
+        initialBiometricLocked: profile.bloqueoBiometrico,
+      ),
+    ),
+  );
 }
 
 Future<void> _resetLocalDatabaseAndRestart(LocalKeyManager keyManager) async {
@@ -181,6 +200,7 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _router.dispose();
     super.dispose();
   }
 
@@ -211,13 +231,27 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
       themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
       routerConfig: _router,
       builder: (context, child) {
-        if (_locked) {
-          return _BiometricLockOverlay(onUnlock: _attemptUnlock);
-        }
-        if (_privacyShield) {
-          return const _PrivacyShieldOverlay();
-        }
-        return child ?? const SizedBox.shrink();
+        final content = child ?? const SizedBox.shrink();
+        final shieldActive = _locked || _privacyShield;
+        // Mantener siempre la misma estructura de árbol (Stack) para preservar la
+        // identidad del Navigator, diálogos y formularios al activar escudo/bloqueo.
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            ExcludeSemantics(
+              excluding: shieldActive,
+              child: AbsorbPointer(absorbing: shieldActive, child: content),
+            ),
+            if (_locked)
+              Positioned.fill(
+                child: _BiometricLockOverlay(onUnlock: _attemptUnlock),
+              )
+            else if (_privacyShield)
+              const Positioned.fill(
+                child: _PrivacyShieldOverlay(),
+              ),
+          ],
+        );
       },
     );
   }
@@ -292,6 +326,7 @@ class _BiometricLockOverlay extends StatelessWidget {
 
 class _DatabaseRecoveryApp extends StatefulWidget {
   const _DatabaseRecoveryApp({
+    super.key,
     required this.title,
     required this.message,
     required this.keyManager,
@@ -310,7 +345,18 @@ class _DatabaseRecoveryApp extends StatefulWidget {
 class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
   bool _busy = false;
 
+  Future<void> _retryOpen() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await _bootstrapAndRunApp();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _confirmAndReset(BuildContext context) async {
+    if (_busy) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -331,9 +377,13 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
         ],
       ),
     );
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
     setState(() => _busy = true);
-    await widget.onResetConfirmed(widget.keyManager);
+    try {
+      await widget.onResetConfirmed(widget.keyManager);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -362,7 +412,7 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
                     const CircularProgressIndicator()
                   else ...[
                     FilledButton.icon(
-                      onPressed: () => _bootstrapAndRunApp(),
+                      onPressed: _retryOpen,
                       icon: const Icon(Icons.refresh_rounded),
                       label: const Text('Reintentar abrir'),
                     ),

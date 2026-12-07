@@ -1,19 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 
 /// Opción voluntaria "Compartir mi estado de hoy" sin cuentas ni servidores externos.
 /// Usa por defecto un texto breve y neutro + recordatorio transparente sobre mensajería externa.
-class ShareMoodCardDialog extends StatefulWidget {
+class ShareMoodCardDialog extends ConsumerStatefulWidget {
   const ShareMoodCardDialog({super.key});
 
   @override
-  State<ShareMoodCardDialog> createState() => _ShareMoodCardDialogState();
+  ConsumerState<ShareMoodCardDialog> createState() => _ShareMoodCardDialogState();
 }
 
-class _ShareMoodCardDialogState extends State<ShareMoodCardDialog> {
+class _ShareMoodCardDialogState extends ConsumerState<ShareMoodCardDialog> {
   final _messageCtrl = TextEditingController(
     text: 'Hoy tengo poca energía, un té caliente me vendría bien.',
   );
@@ -34,6 +36,7 @@ class _ShareMoodCardDialogState extends State<ShareMoodCardDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final msg = _messageCtrl.text.trim();
     return AlertDialog(
       title: const Text('Compartir mi estado de hoy'),
       content: SingleChildScrollView(
@@ -50,9 +53,7 @@ class _ShareMoodCardDialogState extends State<ShareMoodCardDialog> {
                 border: Border.all(color: LuaColors.calmFollicular.decorative),
               ),
               child: Text(
-                _messageCtrl.text.trim().isEmpty
-                    ? 'Escribe un mensaje breve...'
-                    : '“${_messageCtrl.text.trim()}”',
+                msg.isEmpty ? 'Escribe un mensaje breve...' : '“$msg”',
                 style: theme.textTheme.bodyLarge?.copyWith(
                   color: LuaColors.inkPrimary,
                   fontWeight: FontWeight.w600,
@@ -92,12 +93,20 @@ class _ShareMoodCardDialogState extends State<ShareMoodCardDialog> {
           child: const Text('Cancelar'),
         ),
         FilledButton.icon(
-          onPressed: () async {
-            final msg = _messageCtrl.text.trim();
-            if (msg.isEmpty) return;
-            Navigator.pop(context);
-            await Share.share(msg);
-          },
+          onPressed: msg.isEmpty
+              ? null
+              : () async {
+                  final lockSvc = ref.read(biometricLockServiceProvider);
+                  Navigator.pop(context);
+                  lockSvc.markInternalOsIntentInProgress();
+                  try {
+                    await Share.share(msg);
+                  } catch (_) {
+                    // Fallo no crítico en la hoja de compartir
+                  } finally {
+                    lockSvc.finishInternalOsIntent();
+                  }
+                },
           icon: const Icon(Icons.send_rounded, size: 18),
           label: const Text('Compartir'),
         ),

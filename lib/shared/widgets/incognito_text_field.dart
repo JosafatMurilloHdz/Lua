@@ -36,8 +36,8 @@ class IncognitoTextField extends StatelessWidget {
       onChanged: onChanged,
       textInputAction: textInputAction,
       enableIMEPersonalizedLearning: false,
-      enableSuggestions: !obscureText,
-      autocorrect: !obscureText,
+      enableSuggestions: false,
+      autocorrect: false,
     );
   }
 }

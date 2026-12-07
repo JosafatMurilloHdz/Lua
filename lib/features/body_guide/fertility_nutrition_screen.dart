@@ -19,6 +19,7 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
   Map<String, dynamic>? _data;
+  bool _loadError = false;
   final Set<String> _checkedIds = {};
 
   static const _prefKey = 'lua_preconception_checklist_v1';
@@ -35,14 +36,22 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
   }
 
   Future<void> _load() async {
-    final data = await KnowledgeBaseRepository.loadFertilityAndNutrition();
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getStringList(_prefKey) ?? const [];
-    if (!mounted) return;
-    setState(() {
-      _data = data;
-      _checkedIds.addAll(saved);
-    });
+    if (mounted && _loadError) setState(() => _loadError = false);
+    try {
+      final data = await KnowledgeBaseRepository.loadFertilityAndNutrition();
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_prefKey) ?? const [];
+      if (!mounted) return;
+      setState(() {
+        _data = data;
+        _checkedIds
+          ..clear()
+          ..addAll(saved);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadError = true);
+    }
   }
 
   Future<void> _toggleCheck(String id) async {
@@ -77,15 +86,38 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
           ],
         ),
       ),
-      body: _data == null
-          ? const Center(child: CircularProgressIndicator())
-          : TabBarView(
-              controller: _tabs,
-              children: [
-                _buildFertilityTab(theme),
-                _buildNutritionTab(theme),
-              ],
-            ),
+      body: _loadError
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline_rounded, size: 48),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'No se pudo cargar la guía local de fertilidad y nutrición.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Reintentar'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : _data == null
+              ? const Center(child: CircularProgressIndicator())
+              : TabBarView(
+                  controller: _tabs,
+                  children: [
+                    _buildFertilityTab(theme),
+                    _buildNutritionTab(theme),
+                  ],
+                ),
     );
   }
 
@@ -105,9 +137,19 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(f['timing_title'] as String, style: theme.textTheme.titleMedium),
+                Text(
+                  f['timing_title'] as String,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: LuaColors.fertile.accessibleText,
+                  ),
+                ),
                 const SizedBox(height: 6),
-                Text(f['timing_body'] as String, style: theme.textTheme.bodyLarge),
+                Text(
+                  f['timing_body'] as String,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: LuaColors.inkPrimary,
+                  ),
+                ),
               ],
             ),
           ),

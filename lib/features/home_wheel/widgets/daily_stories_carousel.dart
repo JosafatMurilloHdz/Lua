@@ -10,10 +10,12 @@ class DailyStoriesCarousel extends StatefulWidget {
     super.key,
     required this.activeKind,
     required this.recentSymptomCodes,
+    this.goalMode = UserGoalMode.ciclo,
   });
 
   final CycleDayKind activeKind;
   final Set<String> recentSymptomCodes;
+  final UserGoalMode goalMode;
 
   @override
   State<DailyStoriesCarousel> createState() => _DailyStoriesCarouselState();
@@ -29,22 +31,41 @@ class _DailyStoriesCarouselState extends State<DailyStoriesCarousel> {
   }
 
   Future<void> _loadStories() async {
-    final loaded = await KnowledgeBaseRepository.loadDailyStories();
-    if (!mounted) return;
-    setState(() => _stories = loaded);
+    try {
+      final loaded = await KnowledgeBaseRepository.loadDailyStories();
+      if (!mounted) return;
+      setState(() => _stories = loaded);
+    } catch (_) {
+      // Fallo no crítico en carga de historias locales
+    }
   }
 
   List<DailyStoryItem> _prioritized() {
+    final isPregnant = widget.activeKind == CycleDayKind.pregnancy;
+    final hideFertility = widget.goalMode.hidesFertilityAndOvulation;
+
+    final filtered = _stories.where((item) {
+      // Nunca mostrar historia de embarazo 1–40 fuera de gestación activa (ej. tras pérdida o posparto)
+      if (item.triggerPhase == 'pregnancy' && !isPregnant) {
+        return false;
+      }
+      // Ocultar historias de ovulación/flujo fértil en modos hormonales, SOP, embarazo o posparto
+      if (hideFertility &&
+          (item.triggerPhase == 'fertile' || item.triggerPhase == 'ovulation')) {
+        return false;
+      }
+      return true;
+    }).toList();
+
     final phaseKey = switch (widget.activeKind) {
       CycleDayKind.confirmedPeriod || CycleDayKind.estimatedPeriod => 'menstrual',
       CycleDayKind.fertileWindow => 'fertile',
       CycleDayKind.estimatedOvulation => 'ovulation',
-      CycleDayKind.pregnancy || CycleDayKind.postpartum => 'pregnancy',
+      CycleDayKind.pregnancy => 'pregnancy',
       _ => 'luteal',
     };
 
-    final copy = [..._stories];
-    copy.sort((a, b) {
+    filtered.sort((a, b) {
       final aSym = a.triggerSymptom.isNotEmpty &&
               widget.recentSymptomCodes.contains(a.triggerSymptom)
           ? 2
@@ -57,13 +78,13 @@ class _DailyStoriesCarouselState extends State<DailyStoriesCarousel> {
       final bPhase = b.triggerPhase == phaseKey ? 1 : 0;
       return (bSym + bPhase).compareTo(aSym + aPhase);
     });
-    return copy;
+    return filtered;
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_stories.isEmpty) return const SizedBox.shrink();
     final ordered = _prioritized();
+    if (ordered.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
 
     return Column(

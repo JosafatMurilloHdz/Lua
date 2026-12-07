@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/constants/app_config.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
 import '../cycle_engine/models/cycle_models.dart';
@@ -57,7 +56,7 @@ class BodyGuideScreen extends ConsumerWidget {
             ),
           )
           .toList(),
-      todayIso: LocalDateUtil.todayIso(),
+      todayIso: ref.watch(todayIsoProvider),
     );
 
     return Scaffold(
@@ -92,19 +91,40 @@ class BodyGuideScreen extends ConsumerWidget {
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(a.title, style: theme.textTheme.titleMedium),
+                            child: Text(
+                              a.title,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                color: a.level == PreventiveAlertLevel.priorityCare
+                                    ? LuaColors.menstrual.accessibleText
+                                    : LuaColors.pregnancyPostpartum.accessibleText,
+                              ),
+                            ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 6),
-                      Text(a.summary, style: theme.textTheme.bodyMedium),
+                      Text(
+                        a.summary,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: LuaColors.inkPrimary,
+                        ),
+                      ),
                       const SizedBox(height: 8),
-                      Text('Preguntas útiles para tu consulta:',
-                          style: theme.textTheme.labelLarge),
+                      Text(
+                        'Preguntas útiles para tu consulta:',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: LuaColors.inkPrimary,
+                        ),
+                      ),
                       for (final q in a.questionsForDoctor)
                         Padding(
                           padding: const EdgeInsets.only(top: 3),
-                          child: Text('• $q', style: theme.textTheme.bodyMedium),
+                          child: Text(
+                            '• $q',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: LuaColors.inkPrimary,
+                            ),
+                          ),
                         ),
                     ],
                   ),
@@ -232,13 +252,23 @@ class BodyGuideScreen extends ConsumerWidget {
     );
     if (proceed != true) return;
 
-    await GynecologicalPdfService(
-      biometricLockService: ref.read(biometricLockServiceProvider),
-    ).exportAndShareFromDatabase(
-      db: ref.read(appDatabaseProvider),
-      analysis: analysis,
-      monthsRange: months,
-    );
+    try {
+      await GynecologicalPdfService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).exportAndShareFromDatabase(
+        db: ref.read(appDatabaseProvider),
+        analysis: analysis,
+        monthsRange: months,
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo generar o compartir el informe PDF. Intenta de nuevo.'),
+          ),
+        );
+      }
+    }
   }
 }
 

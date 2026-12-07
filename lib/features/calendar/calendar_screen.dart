@@ -6,6 +6,8 @@ import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
 import '../cycle_engine/models/cycle_models.dart';
 
+import '../daily_logger/daily_logger_sheet.dart';
+
 /// Calendario mensual con desplazamiento vertical continuo (v0.1 base; vista anual en v1.x).
 /// Combina color + formas/bordes/iconos para accesibilidad total (WCAG AA y daltonismo).
 class CalendarScreen extends ConsumerStatefulWidget {
@@ -31,6 +33,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final todayIso = ref.watch(todayIsoProvider);
     final engine = ref.watch(cycleEngineProvider);
     final input = ref.watch(cycleEngineInputProvider);
     final summary = ref.watch(cycleAnalysisProvider);
@@ -39,8 +42,25 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     final fluids = ref.watch(fluidsProvider).valueOrNull ?? const [];
     final symptoms = ref.watch(symptomsProvider).valueOrNull ?? const [];
 
-    final selectedStatus = engine.evaluateDateForInput(input, _selectedDateIso);
+    final sortedPeriods = [...input.periods]
+      ..sort((a, b) => LocalDateUtil.compare(a.startDateIso, b.startDateIso));
+    DayCycleStatus evalFast(String iso) => engine.evaluateDate(
+          dateIso: iso,
+          input: input,
+          sortedPeriods: sortedPeriods,
+          projectedCycles: summary.projectedCycles,
+          estimatedCycleLength: summary.estimatedCycleLength,
+          estimatedPeriodLength: summary.estimatedPeriodLength,
+          effectiveLuteal: summary.effectiveLutealLength,
+          postHormonalActive: summary.postHormonalCalibrationActive,
+        );
+
+    final selectedStatus = evalFast(_selectedDateIso);
     final months = _buildMonthsRange();
+    final isFutureSelected = LocalDateUtil.compare(_selectedDateIso, todayIso) > 0;
+    final canConfirmPeriod = !isFutureSelected &&
+        input.goalMode != UserGoalMode.embarazo &&
+        input.goalMode != UserGoalMode.posparto;
 
     return Scaffold(
       appBar: AppBar(
@@ -57,7 +77,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           TextButton.icon(
             onPressed: () {
               setState(() {
-                _selectedDateIso = LocalDateUtil.todayIso();
+                _selectedDateIso = todayIso;
                 _selectedYear = DateTime.now().year;
               });
             },
@@ -73,7 +93,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             child: _annualView
                 ? _AnnualCalendarGrid(
                     year: _selectedYear,
-                    evaluateDate: (iso) => engine.evaluateDateForInput(input, iso),
+                    evaluateDate: evalFast,
                     onTapMonth: (month) {
                       setState(() {
                         _selectedDateIso =
@@ -90,7 +110,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                         monthStart: months[index],
                         selectedDateIso: _selectedDateIso,
                         onSelectDate: (iso) => setState(() => _selectedDateIso = iso),
-                        evaluateDate: (iso) => engine.evaluateDateForInput(input, iso),
+                        evaluateDate: evalFast,
                         dailyLogs: dailyLogs,
                         intimacyEvents: intimacyEvents,
                         fluids: fluids,
@@ -103,6 +123,15 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
             dateIso: _selectedDateIso,
             status: selectedStatus,
             confidence: summary.confidence,
+            canConfirmPeriod: canConfirmPeriod,
+            onOpenDailyLogger: () {
+              showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                backgroundColor: Colors.transparent,
+                builder: (_) => DailyLoggerSheet(initialDateIso: _selectedDateIso),
+              );
+            },
             onConfirmPeriodStart: () async {
               await ref
                   .read(periodDomainServiceProvider)
@@ -451,17 +480,18 @@ class _CalendarDayCell extends StatelessWidget {
 
     switch (status.kind) {
       case CycleDayKind.confirmedPeriod:
-        fill = LuaColors.menstrual.decorative;
+        fill = LuaColors.menstrual.accessibleText;
         textColor = Colors.white;
         topShape = Icons.water_drop_rounded;
         break;
       case CycleDayKind.estimatedPeriod:
-        final alpha = status.projectionMonthOffset >= 2 ? 0.35 : 0.65;
+        final alpha = status.projectionMonthOffset >= 2 ? 0.5 : 0.85;
         fill = LuaColors.menstrual.background.withValues(alpha: alpha);
         border = Border.all(
           color: LuaColors.menstrual.decorative.withValues(alpha: alpha),
           width: 1.5,
         );
+        textColor = LuaColors.menstrual.accessibleText;
         topShape = Icons.water_drop_outlined;
         break;
       case CycleDayKind.fertileWindow:
@@ -478,6 +508,7 @@ class _CalendarDayCell extends StatelessWidget {
       case CycleDayKind.delay:
         fill = LuaColors.pregnancyPostpartum.surfaceTint;
         border = Border.all(color: LuaColors.pregnancyPostpartum.accessibleText);
+        textColor = LuaColors.pregnancyPostpartum.accessibleText;
         break;
       default:
         break;
@@ -563,19 +594,23 @@ class _SelectedDayDetailCard extends StatelessWidget {
     required this.dateIso,
     required this.status,
     required this.confidence,
+    required this.canConfirmPeriod,
+    required this.onOpenDailyLogger,
     required this.onConfirmPeriodStart,
   });
 
   final String dateIso;
   final DayCycleStatus status;
   final ConfidenceLevel confidence;
+  final bool canConfirmPeriod;
+  final VoidCallback onOpenDailyLogger;
   final VoidCallback onConfirmPeriodStart;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
         border: Border(top: BorderSide(color: theme.colorScheme.outline)),
@@ -586,28 +621,13 @@ class _SelectedDayDetailCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        LocalDateUtil.formatShortEs(dateIso),
-                        style: theme.textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(status.primaryTitle, style: theme.textTheme.titleMedium),
-                    ],
-                  ),
-                ),
-                FilledButton.tonal(
-                  onPressed: onConfirmPeriodStart,
-                  child: const Text('Inicio de periodo'),
-                ),
-              ],
+            Text(
+              LocalDateUtil.formatShortEs(dateIso),
+              style: theme.textTheme.labelLarge,
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 2),
+            Text(status.primaryTitle, style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
             Text(status.subtitle, style: theme.textTheme.bodyMedium),
             if (status.probabilityLabel != PregnancyProbabilityLabel.oculta) ...[
               const SizedBox(height: 6),
@@ -618,6 +638,24 @@ class _SelectedDayDetailCard extends StatelessWidget {
                 ),
               ),
             ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: onOpenDailyLogger,
+                  icon: const Icon(Icons.edit_note_rounded, size: 18),
+                  label: const Text('Registrar día'),
+                ),
+                if (canConfirmPeriod)
+                  FilledButton.tonalIcon(
+                    onPressed: onConfirmPeriodStart,
+                    icon: const Icon(Icons.water_drop_rounded, size: 18),
+                    label: const Text('Inicio de periodo'),
+                  ),
+              ],
+            ),
           ],
         ),
       ),

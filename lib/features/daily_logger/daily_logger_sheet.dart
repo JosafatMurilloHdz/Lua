@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -139,14 +141,28 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       if (intensity == 0) {
         _isSpotting = false;
         _bleedingType = 'ninguno';
+      } else if (intensity >= 2) {
+        // Flujo medio/abundante siempre es sangrado activo, no manchado
+        _isSpotting = false;
+        if (_bleedingType == 'ninguno' || _bleedingType == 'rosado_spotting') {
+          _bleedingType = 'rojo_brillante';
+        }
       } else if (_bleedingType == 'ninguno') {
         _bleedingType = _isSpotting ? 'rosado_spotting' : 'rojo_brillante';
       }
     });
 
-    // Si es flujo ligero (1) y no está en periodo activo, preguntar si es manchado o Día 1 oficial
+    final periods = ref.read(confirmedPeriodsProvider).valueOrNull ?? const [];
+    final hasActivePeriodForDate = periods.any(
+      (p) =>
+          LocalDateUtil.compare(_dateIso, p.fechaInicio) >= 0 &&
+          LocalDateUtil.daysBetween(p.fechaInicio, _dateIso) <= 9 &&
+          (p.fechaFin == null || LocalDateUtil.compare(_dateIso, p.fechaFin!) <= 0),
+    );
+
+    // Si es flujo ligero (1) y NO está en periodo activo, preguntar si es manchado o Día 1 oficial
     var startOfficial = intensity >= 2 && !_isSpotting;
-    if (intensity == 1 && !_isSpotting && mounted) {
+    if (intensity == 1 && !_isSpotting && !hasActivePeriodForDate && mounted) {
       final choice = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -175,7 +191,15 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         startOfficial = false;
       } else if (choice == 'day1') {
         startOfficial = true;
+      } else {
+        return;
       }
+    }
+
+    final profile = ref.read(userProfileProvider).valueOrNull;
+    final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
+    if (goalMode == UserGoalMode.embarazo) {
+      startOfficial = false;
     }
 
     await ref.read(periodDomainServiceProvider).logDailyBleeding(
@@ -272,9 +296,22 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     _flashSaved('Flujo cervical guardado');
   }
 
+  Timer? _bioSaveDebounce;
+
+  void _scheduleBioAndNotesSave() {
+    _bioSaveDebounce?.cancel();
+    _bioSaveDebounce = Timer(const Duration(milliseconds: 450), () {
+      if (mounted) {
+        _saveBioAndNotes();
+      }
+    });
+  }
+
   Future<void> _saveBioAndNotes() async {
     final db = ref.read(appDatabaseProvider);
-    final temp = double.tryParse(_tempCtrl.text.replaceAll(',', '.').trim());
+    final rawTemp = double.tryParse(_tempCtrl.text.replaceAll(',', '.').trim());
+    // Solo persistir temperatura basal dentro de rango fisiológico válido (34.5 °C - 41.0 °C)
+    final temp = (rawTemp != null && rawTemp >= 34.5 && rawTemp <= 41.0) ? rawTemp : null;
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await db.into(db.registrosDiarios).insertOnConflictUpdate(
           RegistrosDiariosCompanion(
@@ -293,6 +330,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
 
   @override
   void dispose() {
+    _bioSaveDebounce?.cancel();
     _tempCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
@@ -635,13 +673,17 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                               labelText: 'Temp. basal (°C)',
                               hintText: '36.45',
                             ),
-                            onChanged: (_) => _saveBioAndNotes(),
+                            onChanged: (_) => _scheduleBioAndNotesSave(),
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: DropdownButtonFormField<String>(
-                            value: _lhResult,
+                            isExpanded: true,
+                            value: const ['ninguno', 'negativo', 'positivo', 'pico']
+                                    .contains(_lhResult)
+                                ? _lhResult
+                                : 'ninguno',
                             decoration: const InputDecoration(labelText: 'Test ovulación LH'),
                             items: const [
                               DropdownMenuItem(value: 'ninguno', child: Text('Sin prueba')),
@@ -665,8 +707,9 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                         labelText: 'Notas privadas (teclado incógnito activo)',
                         hintText: 'Anota cualquier detalle de hoy...',
                       ),
-                      onChanged: (_) => _saveBioAndNotes(),
+                      onChanged: (_) => _scheduleBioAndNotesSave(),
                     ),
+                    SizedBox(height: MediaQuery.of(context).viewInsets.bottom + 16),
                   ],
                 ),
               ),

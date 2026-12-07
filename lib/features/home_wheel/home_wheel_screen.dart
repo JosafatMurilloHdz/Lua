@@ -24,7 +24,12 @@ import 'widgets/hormone_curves_chart.dart';
 /// - Sincronización inmediata (<1 s) con los widgets nativos 2x2 y 4x1 de Android
 /// - Botón rápido de periodo con onda coral animada, alivio para cólicos y compartir estado
 class HomeWheelScreen extends ConsumerStatefulWidget {
-  const HomeWheelScreen({super.key});
+  const HomeWheelScreen({
+    super.key,
+    this.openLoggerOnStart = false,
+  });
+
+  final bool openLoggerOnStart;
 
   @override
   ConsumerState<HomeWheelScreen> createState() => _HomeWheelScreenState();
@@ -34,6 +39,8 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _waveController;
   bool _checkedOtaOnce = false;
+  bool _openedInitialLogger = false;
+  String? _lastWidgetSyncSignature;
 
   /// Desplazamiento en días respecto a hoy al girar el anillo táctilmente (0 = hoy).
   int _ringDayOffset = 0;
@@ -45,7 +52,30 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _silentOtaCheck());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _silentOtaCheck();
+      _maybeOpenInitialLogger();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeWheelScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.openLoggerOnStart && !oldWidget.openLoggerOnStart) {
+      _openedInitialLogger = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeOpenInitialLogger());
+    }
+  }
+
+  void _maybeOpenInitialLogger() {
+    if (!widget.openLoggerOnStart || _openedInitialLogger || !mounted) return;
+    _openedInitialLogger = true;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const DailyLoggerSheet(),
+    );
   }
 
   Future<void> _silentOtaCheck() async {
@@ -84,7 +114,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     var angle = atan2(dy, dx) + pi / 2;
     if (angle < 0) angle += 2 * pi;
     final clampedTotal = totalDays.clamp(20, 45);
-    final targetDay = ((angle / (2 * pi)) * clampedTotal).floor() + 1;
+    final targetDay = (((angle / (2 * pi)) * clampedTotal).floor() + 1).clamp(1, clampedTotal);
     final newOffset = targetDay - currentDayIndex;
     if (newOffset != _ringDayOffset) {
       HapticFeedback.selectionClick();
@@ -94,11 +124,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
   Future<void> _handlePeriodButton() async {
     final periods = ref.read(confirmedPeriodsProvider).valueOrNull ?? const [];
-    final openPeriod = periods.cast<dynamic>().firstWhere(
-          (p) => p.fechaFin == null,
-          orElse: () => null,
-        );
-    final todayIso = LocalDateUtil.todayIso();
+    final openPeriods = periods.where((p) => p.fechaFin == null).toList();
+    final openPeriod = openPeriods.isNotEmpty ? openPeriods.last : null;
+    final todayIso = ref.read(todayIsoProvider);
 
     if (openPeriod != null) {
       final choice = await showModalBottomSheet<String>(
@@ -113,7 +141,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                 Text('Periodo en curso', style: Theme.of(ctx).textTheme.titleLarge),
                 const SizedBox(height: 6),
                 Text(
-                  'Inició el ${LocalDateUtil.formatShortEs(openPeriod.fechaInicio as String)}.',
+                  'Inició el ${LocalDateUtil.formatShortEs(openPeriod.fechaInicio)}.',
                   style: Theme.of(ctx).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 16),
@@ -136,7 +164,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
       if (choice == 'close_today') {
         await ref.read(periodDomainServiceProvider).endPeriod(
-              periodId: openPeriod.idPeriodo as int,
+              periodId: openPeriod.idPeriodo,
               endDateIso: todayIso,
             );
         _triggerSilentCriticalBackup();
@@ -157,6 +185,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
       _waveController.forward(from: 0.0);
     }
     await ref.read(periodDomainServiceProvider).startPeriod(startDateIso: todayIso);
+    if (mounted && _ringDayOffset != 0) {
+      setState(() => _ringDayOffset = 0);
+    }
     _triggerSilentCriticalBackup();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -170,7 +201,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
   void _triggerSilentCriticalBackup() {
     final db = ref.read(appDatabaseProvider);
     final keyMgr = ref.read(localKeyManagerProvider);
-    GoogleDriveBackupService(db: db, keyManager: keyMgr).runSilentBackgroundBackup();
+    GoogleDriveBackupService(db: db, keyManager: keyMgr)
+        .runSilentBackgroundBackup()
+        .catchError((_) => false);
   }
 
   @override
@@ -181,6 +214,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
   @override
   Widget build(BuildContext context) {
+    final todayIso = ref.watch(todayIsoProvider);
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final analysis = ref.watch(cycleAnalysisProvider);
     final engine = ref.watch(cycleEngineProvider);
@@ -191,7 +225,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
         .where((s) =>
             LocalDateUtil.compare(
               s.fecha,
-              LocalDateUtil.addDays(LocalDateUtil.todayIso(), -3),
+              LocalDateUtil.addDays(todayIso, -3),
             ) >=
             0)
         .map((s) => s.codigoSintoma)
@@ -201,13 +235,20 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    // Sincronizar widget nativo de Android inmediatamente al cambiar el análisis
+    // Sincronizar widget nativo de Android solo cuando cambia el contenido real (fuera del build)
     if (profile != null) {
-      AndroidWidgetService.syncFromAnalysis(
-        analysis: analysis,
-        discreetMode: profile.modoDiscreto,
-        discreetText: profile.textoWidgetDiscreto,
-      );
+      final signature =
+          '${analysis.todayStatus.dateIso}|${analysis.todayStatus.primaryTitle}|${analysis.daysUntilNextPeriod}|${profile.modoDiscreto}|${profile.textoWidgetDiscreto}';
+      if (signature != _lastWidgetSyncSignature) {
+        _lastWidgetSyncSignature = signature;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          AndroidWidgetService.syncFromAnalysis(
+            analysis: analysis,
+            discreetMode: profile.modoDiscreto,
+            discreetText: profile.textoWidgetDiscreto,
+          );
+        });
+      }
     }
 
     final inspectedDateIso = _ringDayOffset == 0
@@ -376,7 +417,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                           Text(
                             analysis.daysUntilNextPeriod == 0
                                 ? 'Periodo previsto hoy'
-                                : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
+                                : analysis.daysUntilNextPeriod == 1
+                                    ? 'Siguiente periodo mañana'
+                                    : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
                             textAlign: TextAlign.center,
                             style: theme.textTheme.labelSmall,
                           ),
@@ -389,19 +432,20 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
             ),
           ),
 
-          const SizedBox(height: 12),
-
-          Center(
-            child: FilledButton.icon(
-              onPressed: _handlePeriodButton,
-              icon: Icon(
-                hasOpenPeriod ? Icons.edit_calendar_rounded : Icons.water_drop_rounded,
-              ),
-              label: Text(
-                hasOpenPeriod ? 'Editar fechas de periodo' : 'Registrar periodo',
+          if (goalMode != UserGoalMode.embarazo && goalMode != UserGoalMode.posparto) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: FilledButton.icon(
+                onPressed: _handlePeriodButton,
+                icon: Icon(
+                  hasOpenPeriod ? Icons.edit_calendar_rounded : Icons.water_drop_rounded,
+                ),
+                label: Text(
+                  hasOpenPeriod ? 'Editar fechas de periodo' : 'Registrar periodo',
+                ),
               ),
             ),
-          ),
+          ],
 
           const SizedBox(height: 16),
 
@@ -443,8 +487,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
             ),
           ),
 
-          // Recordatorio suave de conocimiento habitual de mamas (días 7 a 10 del ciclo)
-          if (analysis.todayStatus.cycleDayNumber != null &&
+          // Recordatorio suave de conocimiento habitual de mamas (días 7 a 10 del ciclo natural)
+          if (!goalMode.hidesFertilityAndOvulation &&
+              analysis.todayStatus.cycleDayNumber != null &&
               analysis.todayStatus.cycleDayNumber! >= 7 &&
               analysis.todayStatus.cycleDayNumber! <= 10) ...[
             const SizedBox(height: 12),
@@ -490,11 +535,22 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
               child: ListTile(
                 leading: Icon(Icons.info_outline_rounded,
                     color: LuaColors.pregnancyPostpartum.accessibleText),
-                title: const Text('¿Ya terminó tu periodo actual?'),
-                subtitle: const Text(
+                title: Text(
+                  '¿Ya terminó tu periodo actual?',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: LuaColors.pregnancyPostpartum.accessibleText,
+                  ),
+                ),
+                subtitle: Text(
                   'Superó tu duración habitual; puedes cerrarlo para mantener tus estadísticas precisas.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: LuaColors.inkPrimary,
+                  ),
                 ),
                 trailing: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: LuaColors.pregnancyPostpartum.accessibleText,
+                  ),
                   onPressed: _handlePeriodButton,
                   child: const Text('Cerrar'),
                 ),
@@ -518,11 +574,19 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Orientación sobre tu retraso',
-                              style: theme.textTheme.titleMedium),
+                          Text(
+                            'Orientación sobre tu retraso',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: LuaColors.pregnancyPostpartum.accessibleText,
+                            ),
+                          ),
                           const SizedBox(height: 4),
-                          Text(analysis.delayGuidanceMessage!,
-                              style: theme.textTheme.bodyMedium),
+                          Text(
+                            analysis.delayGuidanceMessage!,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: LuaColors.inkPrimary,
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -572,10 +636,11 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
           const SizedBox(height: 16),
 
-          // Historias diarias contextuales (v2.0)
+          // Historias diarias contextuales (filtradas por modo y sensibilidad)
           DailyStoriesCarousel(
             activeKind: analysis.todayStatus.kind,
             recentSymptomCodes: recentSymptomCodes,
+            goalMode: goalMode,
           ),
 
           const SizedBox(height: 12),

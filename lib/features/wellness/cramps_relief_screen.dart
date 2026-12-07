@@ -170,8 +170,12 @@ class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Calor local constante',
-                            style: theme.textTheme.titleMedium),
+                        Text(
+                          'Calor local constante',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: LuaColors.calmFollicular.accessibleText,
+                          ),
+                        ),
                         const SizedBox(height: 4),
                         Text(
                           'Aplicar una bolsa térmica tibia (38–40 °C, siempre cubierta con tela) sobre el vientre bajo durante 15 a 20 minutos relaja el músculo uterino y ayuda a disminuir los cólicos.',

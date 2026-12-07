@@ -9,8 +9,24 @@ import '../../features/onboarding/onboarding_screen.dart';
 import '../../features/profile/profile_screen.dart';
 
 GoRouter buildLuaRouter({required bool onboardingCompleted}) {
+  final defaultRoute = onboardingCompleted ? '/hoy' : '/onboarding';
   return GoRouter(
-    initialLocation: onboardingCompleted ? '/hoy' : '/onboarding',
+    initialLocation: defaultRoute,
+    redirect: (context, state) {
+      final uri = state.uri;
+      final isWidgetLogger = uri.host == 'daily-logger' ||
+          uri.path == '/daily-logger' ||
+          uri.path == '/open/daily-logger';
+      if (isWidgetLogger) {
+        return onboardingCompleted ? '/hoy?openLogger=1' : '/onboarding';
+      }
+      if (uri.path == '/' || uri.path.isEmpty) {
+        return defaultRoute;
+      }
+      return null;
+    },
+    errorBuilder: (context, state) =>
+        onboardingCompleted ? const HomeWheelScreen() : const OnboardingScreen(),
     routes: [
       GoRoute(
         path: '/onboarding',
@@ -25,7 +41,10 @@ GoRouter buildLuaRouter({required bool onboardingCompleted}) {
             routes: [
               GoRoute(
                 path: '/hoy',
-                builder: (context, state) => const HomeWheelScreen(),
+                builder: (context, state) => HomeWheelScreen(
+                  openLoggerOnStart:
+                      state.uri.queryParameters['openLogger'] == '1',
+                ),
               ),
             ],
           ),
@@ -95,39 +114,46 @@ class _LuaMainNavigationShell extends StatelessWidget {
       bottomNavigationBar: BottomAppBar(
         shape: const CircularNotchedRectangle(),
         notchMargin: 8,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
         height: 68,
         child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
-            _NavTabItem(
-              icon: Icons.nightlight_round_outlined,
-              selectedIcon: Icons.nightlight_round,
-              label: 'Hoy',
-              selected: idx == 0,
-              onTap: () => navigationShell.goBranch(0),
+            Expanded(
+              child: _NavTabItem(
+                icon: Icons.nightlight_round_outlined,
+                selectedIcon: Icons.nightlight_round,
+                label: 'Hoy',
+                selected: idx == 0,
+                onTap: () => navigationShell.goBranch(0),
+              ),
             ),
-            _NavTabItem(
-              icon: Icons.calendar_month_outlined,
-              selectedIcon: Icons.calendar_month_rounded,
-              label: 'Calendario',
-              selected: idx == 1,
-              onTap: () => navigationShell.goBranch(1),
+            Expanded(
+              child: _NavTabItem(
+                icon: Icons.calendar_month_outlined,
+                selectedIcon: Icons.calendar_month_rounded,
+                label: 'Calendario',
+                selected: idx == 1,
+                onTap: () => navigationShell.goBranch(1),
+              ),
             ),
             const SizedBox(width: 48), // Espacio para el botón elevado (+)
-            _NavTabItem(
-              icon: Icons.favorite_outline_rounded,
-              selectedIcon: Icons.favorite_rounded,
-              label: 'Mi Cuerpo',
-              selected: idx == 2,
-              onTap: () => navigationShell.goBranch(2),
+            Expanded(
+              child: _NavTabItem(
+                icon: Icons.favorite_outline_rounded,
+                selectedIcon: Icons.favorite_rounded,
+                label: 'Mi Cuerpo',
+                selected: idx == 2,
+                onTap: () => navigationShell.goBranch(2),
+              ),
             ),
-            _NavTabItem(
-              icon: Icons.person_outline_rounded,
-              selectedIcon: Icons.person_rounded,
-              label: 'Perfil',
-              selected: idx == 3,
-              onTap: () => navigationShell.goBranch(3),
+            Expanded(
+              child: _NavTabItem(
+                icon: Icons.person_outline_rounded,
+                selectedIcon: Icons.person_rounded,
+                label: 'Perfil',
+                selected: idx == 3,
+                onTap: () => navigationShell.goBranch(3),
+              ),
             ),
           ],
         ),

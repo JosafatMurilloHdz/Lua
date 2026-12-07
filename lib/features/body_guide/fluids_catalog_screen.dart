@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
+import '../cycle_engine/models/cycle_models.dart';
 import 'fluids_catalog_data.dart';
 
 /// Catálogo visual de los 12 fluidos cervicales y tipos de sangrado,
@@ -161,31 +161,55 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
   }
 
   Future<void> _registerFluidToday(BuildContext context, FluidCatalogItem item) async {
-    final today = LocalDateUtil.todayIso();
+    final today = ref.read(todayIsoProvider);
     final db = ref.read(appDatabaseProvider);
+    final profile = ref.read(userProfileProvider).valueOrNull;
+    final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
 
     if (item.isBleeding) {
-      final isSpotting = item.id == 'rosado_spotting';
+      final isSpotting = item.id == 'rosado_spotting' || item.id == 'marron_oxidado';
+      final isPregnant = goalMode == UserGoalMode.embarazo;
       await ref.read(periodDomainServiceProvider).logDailyBleeding(
             dateIso: today,
             intensity: isSpotting ? 1 : 2,
             isSpotting: isSpotting,
             bleedingType: item.dbCategory,
-            startPeriodIfFlow: !isSpotting,
+            startPeriodIfFlow: !isSpotting && !isPregnant,
           );
-    } else {
-      await (db.delete(db.fluidosRegistrados)..where((t) => t.fecha.equals(today))).go();
-      await db.into(db.fluidosRegistrados).insert(
-            FluidosRegistradosCompanion.insert(
-              fecha: today,
-              categoriaFluido: item.dbCategory,
-              colorObservado: Value(item.id),
-              olorInusual: Value(
-                item.severity == FluidAlertSeverity.medicalAlert ||
-                    item.severity == FluidAlertSeverity.priorityAlert,
-              ),
+      if (isPregnant && context.mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Sangrado durante el embarazo'),
+            content: const Text(
+              'El sangrado vaginal durante el embarazo es una señal que conviene comentar cuanto antes con tu médica u obstetra para descartar complicaciones. Lúa guardó la nota sin alterar tu seguimiento gestacional.',
             ),
-          );
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Entendido'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+    } else {
+      await db.transaction(() async {
+        await (db.delete(db.fluidosRegistrados)..where((t) => t.fecha.equals(today))).go();
+        await db.into(db.fluidosRegistrados).insert(
+              FluidosRegistradosCompanion.insert(
+                fecha: today,
+                categoriaFluido: item.dbCategory,
+                colorObservado: Value(item.id),
+                olorInusual: Value(
+                  item.id != 'blanco_grumoso' &&
+                      (item.severity == FluidAlertSeverity.medicalAlert ||
+                          item.severity == FluidAlertSeverity.priorityAlert),
+                ),
+              ),
+            );
+      });
     }
 
     if (context.mounted) {
