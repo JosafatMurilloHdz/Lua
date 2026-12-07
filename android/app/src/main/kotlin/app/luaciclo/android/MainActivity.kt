@@ -25,6 +25,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val SAF_CHANNEL = "app.luaciclo.android/saf"
         private const val OTA_CHANNEL = "app.luaciclo.android/ota"
         private const val ALARMS_CHANNEL = "app.luaciclo.android/alarms"
+        private const val WIDGET_CHANNEL = "app.luaciclo.android/widget"
 
         private const val REQ_EXPORT_SAF = 4101
         private const val REQ_IMPORT_SAF = 4102
@@ -205,6 +206,19 @@ class MainActivity : FlutterFragmentActivity() {
                         } else {
                             result.success(true)
                         }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIDGET_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "updateWidget" -> {
+                        val headline = call.argument<String>("headline") ?: "Lúa"
+                        val subtext = call.argument<String>("subtext") ?: "Toca para registrar hoy"
+                        LuaWidgetStore.saveAndRefresh(applicationContext, headline, subtext)
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

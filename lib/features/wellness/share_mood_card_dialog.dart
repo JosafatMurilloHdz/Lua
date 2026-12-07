@@ -1,0 +1,107 @@
+import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../core/theme/lua_theme.dart';
+import '../../shared/widgets/incognito_text_field.dart';
+
+/// Opción voluntaria "Compartir mi estado de hoy" sin cuentas ni servidores externos.
+/// Usa por defecto un texto breve y neutro + recordatorio transparente sobre mensajería externa.
+class ShareMoodCardDialog extends StatefulWidget {
+  const ShareMoodCardDialog({super.key});
+
+  @override
+  State<ShareMoodCardDialog> createState() => _ShareMoodCardDialogState();
+}
+
+class _ShareMoodCardDialogState extends State<ShareMoodCardDialog> {
+  final _messageCtrl = TextEditingController(
+    text: 'Hoy tengo poca energía, un té caliente me vendría bien.',
+  );
+
+  static const _presets = [
+    'Hoy tengo poca energía, un té caliente me vendría bien.',
+    'Hoy me siento con buen ánimo y energía para salir a caminar.',
+    'Hoy necesito un día tranquilo y descansar temprano.',
+    'Hoy estoy un poco sensible, un abrazo me ayudaría mucho.',
+  ];
+
+  @override
+  void dispose() {
+    _messageCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('Compartir mi estado de hoy'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: LuaColors.calmFollicular.background,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: LuaColors.calmFollicular.decorative),
+              ),
+              child: Text(
+                _messageCtrl.text.trim().isEmpty
+                    ? 'Escribe un mensaje breve...'
+                    : '“${_messageCtrl.text.trim()}”',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: LuaColors.inkPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            IncognitoTextField(
+              controller: _messageCtrl,
+              maxLines: 2,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Edita tu mensaje'),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final p in _presets)
+                  ActionChip(
+                    label: Text(p.length > 26 ? '${p.substring(0, 26)}…' : p),
+                    onPressed: () => setState(() => _messageCtrl.text = p),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Nota de privacidad: tú decides exactamente qué enviar. Cualquier mensaje enviado por apps de mensajería externas transita por los servidores de esa app.',
+              style: theme.textTheme.labelSmall,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton.icon(
+          onPressed: () async {
+            final msg = _messageCtrl.text.trim();
+            if (msg.isEmpty) return;
+            Navigator.pop(context);
+            await Share.share(msg);
+          },
+          icon: const Icon(Icons.send_rounded, size: 18),
+          label: const Text('Compartir'),
+        ),
+      ],
+    );
+  }
+}

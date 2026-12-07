@@ -17,6 +17,8 @@ class CalendarScreen extends ConsumerStatefulWidget {
 
 class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   String _selectedDateIso = LocalDateUtil.todayIso();
+  bool _annualView = false;
+  int _selectedYear = DateTime.now().year;
 
   List<DateTime> _buildMonthsRange() {
     final now = DateTime.now();
@@ -42,11 +44,22 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Calendario'),
+        title: Text(_annualView ? 'Calendario $_selectedYear' : 'Calendario'),
         actions: [
           TextButton.icon(
+            onPressed: () => setState(() => _annualView = !_annualView),
+            icon: Icon(
+              _annualView ? Icons.calendar_view_month_rounded : Icons.grid_view_rounded,
+              size: 18,
+            ),
+            label: Text(_annualView ? 'Mensual' : 'Anual'),
+          ),
+          TextButton.icon(
             onPressed: () {
-              setState(() => _selectedDateIso = LocalDateUtil.todayIso());
+              setState(() {
+                _selectedDateIso = LocalDateUtil.todayIso();
+                _selectedYear = DateTime.now().year;
+              });
             },
             icon: const Icon(Icons.today_rounded, size: 18),
             label: const Text('Hoy'),
@@ -57,22 +70,34 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         children: [
           _LegendStrip(),
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              itemCount: months.length,
-              itemBuilder: (context, index) {
-                return _MonthBlock(
-                  monthStart: months[index],
-                  selectedDateIso: _selectedDateIso,
-                  onSelectDate: (iso) => setState(() => _selectedDateIso = iso),
-                  evaluateDate: (iso) => engine.evaluateDateForInput(input, iso),
-                  dailyLogs: dailyLogs,
-                  intimacyEvents: intimacyEvents,
-                  fluids: fluids,
-                  symptoms: symptoms,
-                );
-              },
-            ),
+            child: _annualView
+                ? _AnnualCalendarGrid(
+                    year: _selectedYear,
+                    evaluateDate: (iso) => engine.evaluateDateForInput(input, iso),
+                    onTapMonth: (month) {
+                      setState(() {
+                        _selectedDateIso =
+                            LocalDateUtil.toIso(DateTime(_selectedYear, month, 1));
+                        _annualView = false;
+                      });
+                    },
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    itemCount: months.length,
+                    itemBuilder: (context, index) {
+                      return _MonthBlock(
+                        monthStart: months[index],
+                        selectedDateIso: _selectedDateIso,
+                        onSelectDate: (iso) => setState(() => _selectedDateIso = iso),
+                        evaluateDate: (iso) => engine.evaluateDateForInput(input, iso),
+                        dailyLogs: dailyLogs,
+                        intimacyEvents: intimacyEvents,
+                        fluids: fluids,
+                        symptoms: symptoms,
+                      );
+                    },
+                  ),
           ),
           _SelectedDayDetailCard(
             dateIso: _selectedDateIso,
@@ -95,6 +120,113 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Vista anual compacta (12 meses) para planificar citas médicas, viajes o eventos.
+class _AnnualCalendarGrid extends StatelessWidget {
+  const _AnnualCalendarGrid({
+    required this.year,
+    required this.evaluateDate,
+    required this.onTapMonth,
+  });
+
+  final int year;
+  final DayCycleStatus Function(String iso) evaluateDate;
+  final ValueChanged<int> onTapMonth;
+
+  static const _shortMonths = [
+    'Ene',
+    'Feb',
+    'Mar',
+    'Abr',
+    'May',
+    'Jun',
+    'Jul',
+    'Ago',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dic',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+      itemCount: 12,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 10,
+        mainAxisSpacing: 10,
+        childAspectRatio: 1.05,
+      ),
+      itemBuilder: (context, index) {
+        final month = index + 1;
+        final daysInMonth = DateTime(year, month + 1, 0).day;
+        return Card(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => onTapMonth(month),
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${_shortMonths[index]} $year',
+                      style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: GridView.builder(
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: daysInMonth,
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 7,
+                        mainAxisSpacing: 2,
+                        crossAxisSpacing: 2,
+                      ),
+                      itemBuilder: (context, dIdx) {
+                        final day = dIdx + 1;
+                        final iso = LocalDateUtil.toIso(DateTime(year, month, day));
+                        final st = evaluateDate(iso);
+                        Color? dotColor;
+                        if (st.kind == CycleDayKind.confirmedPeriod) {
+                          dotColor = LuaColors.menstrual.decorative;
+                        } else if (st.kind == CycleDayKind.estimatedPeriod) {
+                          dotColor = LuaColors.menstrual.decorative.withValues(alpha: 0.45);
+                        } else if (st.kind == CycleDayKind.estimatedOvulation) {
+                          dotColor = LuaColors.ovulation.decorative;
+                        } else if (st.kind == CycleDayKind.fertileWindow) {
+                          dotColor = LuaColors.fertile.decorative.withValues(alpha: 0.55);
+                        }
+                        return Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: dotColor,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Text(
+                            '$day',
+                            style: TextStyle(
+                              fontSize: 9,
+                              color: st.kind == CycleDayKind.confirmedPeriod ||
+                                      st.kind == CycleDayKind.estimatedOvulation
+                                  ? Colors.white
+                                  : theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -188,6 +188,23 @@ class ProfileScreen extends ConsumerWidget {
                     );
                   },
                 ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.widgets_outlined),
+                  title: const Text('Modo discreto en widget de inicio'),
+                  subtitle: Text(
+                    profile.modoDiscreto
+                        ? 'Muestra texto neutro: "${profile.textoWidgetDiscreto}"'
+                        : 'Muestra día del ciclo y cuenta regresiva en el widget',
+                  ),
+                  value: profile.modoDiscreto,
+                  onChanged: (v) async {
+                    await _updateProfile(
+                      ref,
+                      profile.id,
+                      PerfilUsuariaCompanion(modoDiscreto: Value(v)),
+                    );
+                  },
+                ),
               ],
             ),
           ),

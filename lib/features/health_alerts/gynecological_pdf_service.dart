@@ -1,0 +1,309 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:share_plus/share_plus.dart';
+
+import '../../core/constants/app_config.dart';
+import '../../core/database/app_database.dart';
+import '../../core/security/biometric_lock_service.dart';
+import '../cycle_engine/cycle_engine.dart';
+import '../cycle_engine/models/cycle_models.dart';
+import 'health_alerts_detector.dart';
+
+/// Generador de Informe Ginecológico en PDF 100 % offline (Dart puro).
+/// Cumple con el borrado temporal inmediato del archivo sin cifrar apenas se cierra
+/// la hoja de compartir de Android (PLAN_MAESTRO_LUA.md §5 y §10).
+class GynecologicalPdfService {
+  GynecologicalPdfService({
+    this.biometricLockService,
+  });
+
+  final BiometricLockService? biometricLockService;
+
+  /// Construye los bytes del PDF completamente en memoria (testeable sin IO).
+  Future<Uint8List> buildReportPdfBytes({
+    required int monthsRange, // 6 o 12
+    required String todayIso,
+    required CycleAnalysisSummary analysis,
+    required List<ConfirmedPeriodRecord> periods,
+    required List<SymptomFactInput> symptoms,
+    required List<PreventiveHealthAlert> alerts,
+    String userAlias = '',
+  }) async {
+    final cutoffIso = LocalDateUtil.addDays(todayIso, -(monthsRange * 31));
+    final filteredPeriods = periods
+        .where((pr) => LocalDateUtil.compare(pr.startDateIso, cutoffIso) >= 0)
+        .toList()
+      ..sort((a, b) => LocalDateUtil.compare(b.startDateIso, a.startDateIso));
+
+    final filteredSymptoms = symptoms
+        .where((s) => LocalDateUtil.compare(s.dateIso, cutoffIso) >= 0)
+        .toList();
+
+    final symptomCounts = <String, int>{};
+    var maxPain = 0;
+    for (final s in filteredSymptoms) {
+      symptomCounts[s.code] = (symptomCounts[s.code] ?? 0) + 1;
+      if (s.intensity > maxPain) maxPain = s.intensity;
+    }
+    final topSymptoms = symptomCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+
+    pw.ThemeData? pdfTheme;
+    try {
+      final reg = await rootBundle.load('assets/fonts/Inter-Regular.ttf');
+      final bold = await rootBundle.load('assets/fonts/Inter-Bold.ttf');
+      pdfTheme = pw.ThemeData.withFont(
+        base: pw.Font.ttf(reg),
+        bold: pw.Font.ttf(bold),
+      );
+    } catch (_) {
+      // En pruebas sin Flutter asset bundle usa la tipografía integrada sin fallar
+    }
+
+    final pdf = pw.Document(
+      title: 'Informe Ginecologico - Lua',
+      author: 'Lua (local-first)',
+      theme: pdfTheme,
+    );
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.letter,
+        margin: const pw.EdgeInsets.all(32),
+        build: (context) => [
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text(
+                    'Informe Ginecológico de Seguimiento - Lúa',
+                    style: pw.TextStyle(
+                      fontSize: 18,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColor.fromInt(0xFFB82035),
+                    ),
+                  ),
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                    'Periodo cubierto: últimos $monthsRange meses | Generado el ${LocalDateUtil.formatShortEs(todayIso)}',
+                    style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
+                  ),
+                  if (userAlias.trim().isNotEmpty)
+                    pw.Text(
+                      'Referencia: $userAlias',
+                      style: const pw.TextStyle(fontSize: 10),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          pw.Divider(height: 24, color: PdfColor.fromInt(0xFFFF6B81)),
+
+          // Resumen métrico
+          pw.Text(
+            '1. Resumen Estadístico del Ciclo',
+            style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 8),
+          pw.TableHelper.fromTextArray(
+            headers: const ['Indicador', 'Valor estimado'],
+            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
+            cellStyle: const pw.TextStyle(fontSize: 10),
+            data: [
+              ['Duración media del ciclo (ponderada)', '${analysis.estimatedCycleLength} días'],
+              ['Variabilidad personal (desviación estándar)', '± ${analysis.standardDeviationDays.toStringAsFixed(1)} días'],
+              ['Duración habitual del sangrado', '${analysis.estimatedPeriodLength} días'],
+              ['Fase lútea de referencia', '${analysis.effectiveLutealLength} días (${analysis.lutealPersonalizedByBioSignals ? 'ajustada con LH' : 'estándar'})'],
+              ['Nivel de confianza estadística', analysis.confidence.displayEs],
+              ['Intensidad máxima de cólicos/dolor registrada', '$maxPain / 10'],
+            ],
+          ),
+          pw.SizedBox(height: 18),
+
+          // Tabla de periodos confirmados
+          pw.Text(
+            '2. Periodos Confirmados (${filteredPeriods.length})',
+            style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 8),
+          if (filteredPeriods.isEmpty)
+            pw.Text('Sin periodos confirmados en el rango seleccionado.',
+                style: const pw.TextStyle(fontSize: 10))
+          else
+            pw.TableHelper.fromTextArray(
+              headers: const ['Inicio', 'Fin', 'Días', 'Observación'],
+              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
+              cellStyle: const pw.TextStyle(fontSize: 10),
+              data: filteredPeriods.map((pr) {
+                final days = pr.endDateIso == null
+                    ? 'En curso'
+                    : '${LocalDateUtil.daysBetween(pr.startDateIso, pr.endDateIso!) + 1} d';
+                return [
+                  LocalDateUtil.formatShortEs(pr.startDateIso),
+                  pr.endDateIso == null ? 'Abierto' : LocalDateUtil.formatShortEs(pr.endDateIso!),
+                  days,
+                  pr.isAtypical ? 'Marcado atípico' : 'Normal',
+                ];
+              }).toList(),
+            ),
+          pw.SizedBox(height: 18),
+
+          // Síntomas frecuentes
+          pw.Text(
+            '3. Síntomas y Anomalías Frecuentes',
+            style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 8),
+          if (topSymptoms.isEmpty)
+            pw.Text('Sin síntomas registrados en este rango.',
+                style: const pw.TextStyle(fontSize: 10))
+          else
+            pw.TableHelper.fromTextArray(
+              headers: const ['Síntoma / Evento', 'Frecuencia'],
+              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10),
+              cellStyle: const pw.TextStyle(fontSize: 10),
+              data: topSymptoms
+                  .take(10)
+                  .map((e) => [e.key.replaceAll('_', ' '), '${e.value} veces'])
+                  .toList(),
+            ),
+
+          if (alerts.isNotEmpty) ...[
+            pw.SizedBox(height: 18),
+            pw.Text(
+              '4. Observaciones Preventivas para Conversar en Consulta',
+              style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
+            ),
+            pw.SizedBox(height: 6),
+            for (final a in alerts) ...[
+              pw.Container(
+                margin: const pw.EdgeInsets.only(bottom: 8),
+                padding: const pw.EdgeInsets.all(10),
+                decoration: pw.BoxDecoration(
+                  border: pw.Border.all(color: PdfColors.grey400),
+                  borderRadius: pw.BorderRadius.circular(6),
+                ),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(a.title,
+                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
+                    pw.SizedBox(height: 3),
+                    pw.Text(a.summary, style: const pw.TextStyle(fontSize: 9.5)),
+                  ],
+                ),
+              ),
+            ],
+          ],
+
+          pw.SizedBox(height: 20),
+          pw.Container(
+            padding: const pw.EdgeInsets.all(10),
+            color: PdfColor.fromInt(0xFFFFF2F4),
+            child: pw.Text(
+              'Aviso médico: Este documento resume registros personales ingresados por la usuaria en la app Lúa (100 % sin conexión). No constituye un diagnóstico clínico ni reemplaza la valoración médica presencial.',
+              style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey800),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return pdf.save();
+  }
+
+  /// Genera el PDF desde la base local, abre la hoja de compartir y elimina el archivo
+  /// temporal de la caché en cuanto se cierra el diálogo de envío.
+  Future<void> exportAndShareFromDatabase({
+    required AppDatabase db,
+    required CycleAnalysisSummary analysis,
+    required int monthsRange,
+  }) async {
+    final todayIso = LocalDateUtil.todayIso();
+    final profile = await db.ensureDefaultProfile();
+    final periodRows = await db.select(db.periodosConfirmados).get();
+    final symRows = await db.select(db.sintomasYAnomalias).get();
+    final fluidRows = await db.select(db.fluidosRegistrados).get();
+
+    final periods = periodRows
+        .map(
+          (r) => ConfirmedPeriodRecord(
+            id: r.idPeriodo,
+            startDateIso: r.fechaInicio,
+            endDateIso: r.fechaFin,
+            isAtypical: r.esCicloAtipico,
+          ),
+        )
+        .toList();
+    final symptoms = symRows
+        .map(
+          (s) => SymptomFactInput(
+            dateIso: s.fecha,
+            code: s.codigoSintoma,
+            category: s.categoria,
+            intensity: s.intensidad1A10,
+          ),
+        )
+        .toList();
+    final fluids = fluidRows
+        .map(
+          (f) => FluidFactInput(
+            dateIso: f.fecha,
+            category: f.categoriaFluido,
+            unusualOdor: f.olorInusual,
+          ),
+        )
+        .toList();
+
+    final alerts = HealthAlertsDetector().evaluate(
+      periods: periods,
+      symptoms: symptoms,
+      fluids: fluids,
+      todayIso: todayIso,
+    );
+
+    final bytes = await buildReportPdfBytes(
+      monthsRange: monthsRange,
+      todayIso: todayIso,
+      analysis: analysis,
+      periods: periods,
+      symptoms: symptoms,
+      alerts: alerts,
+      userAlias: profile.nombreApodo,
+    );
+
+    final cacheDir = await getTemporaryDirectory();
+    final exportDir = Directory(p.join(cacheDir.path, 'pdf_exports'));
+    if (!await exportDir.exists()) {
+      await exportDir.create(recursive: true);
+    }
+
+    final tempFile = File(p.join(exportDir.path, 'Informe_Ginecologico_Lua_$todayIso.pdf'));
+    await tempFile.writeAsBytes(bytes, flush: true);
+
+    try {
+      biometricLockService?.markInternalOsIntentInProgress();
+      await Share.shareXFiles(
+        [XFile(tempFile.path, mimeType: 'application/pdf')],
+        subject: 'Informe Ginecológico — Lúa ($monthsRange meses)',
+      );
+    } finally {
+      // Garantía obligatoria: eliminar de inmediato la copia sin cifrar de la caché
+      if (await tempFile.exists()) {
+        await tempFile.delete();
+      }
+    }
+  }
+}
+
+/// Extensión de conveniencia para probar desde Dart puro si no hay base SQLite.
+CycleAnalysisSummary analyzeForReportTest(CycleEngineInput input) {
+  return CycleEngine().analyze(input);
+}

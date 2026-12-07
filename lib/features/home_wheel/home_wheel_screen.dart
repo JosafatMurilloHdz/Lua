@@ -1,19 +1,26 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_config.dart';
 import '../../core/database/database_provider.dart';
+import '../../core/security/android_widget_service.dart';
 import '../../core/theme/lua_theme.dart';
 import '../cloud_sync/google_drive_backup_service.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import '../daily_logger/daily_logger_sheet.dart';
 import '../github_updater/github_updater_service.dart';
 import '../github_updater/update_sheet.dart';
+import '../wellness/cramps_relief_screen.dart';
+import '../wellness/share_mood_card_dialog.dart';
 import 'widgets/cycle_ring_painter.dart';
 
-/// Pantalla principal "Hoy" (v1.0) con anillo segmentado del ciclo,
-/// botón prominente de periodo con onda coral animada, confianza estadística,
-/// orientación de atrasos y tarjeta discreta de anticoncepción de emergencia.
+/// Pantalla principal "Hoy" (v1.x) con:
+/// - Anillo interactivo con giro táctil háptico para explorar días pasados/futuros
+/// - Sincronización inmediata (<1 s) con los widgets nativos 2x2 y 4x1 de Android
+/// - Botón rápido de periodo con onda coral animada, alivio para cólicos y compartir estado
 class HomeWheelScreen extends ConsumerStatefulWidget {
   const HomeWheelScreen({super.key});
 
@@ -25,6 +32,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _waveController;
   bool _checkedOtaOnce = false;
+
+  /// Desplazamiento en días respecto a hoy al girar el anillo táctilmente (0 = hoy).
+  int _ringDayOffset = 0;
 
   @override
   void initState() {
@@ -52,7 +62,30 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
         );
       }
     } catch (_) {
-      // Silencioso en modo avión o sin conexión
+      // Silencioso sin red
+    }
+  }
+
+  void _handleRingPointer(
+    Offset localPosition,
+    Size ringSize,
+    int totalDays,
+    int currentDayIndex,
+  ) {
+    final center = Offset(ringSize.width / 2, ringSize.height / 2);
+    final dx = localPosition.dx - center.dx;
+    final dy = localPosition.dy - center.dy;
+    final dist = sqrt(dx * dx + dy * dy);
+    // Solo responder si el dedo está sobre la zona del borde del anillo
+    if (dist < ringSize.width * 0.25) return;
+
+    var angle = atan2(dy, dx) + pi / 2;
+    if (angle < 0) angle += 2 * pi;
+    final targetDay = ((angle / (2 * pi)) * totalDays).floor() + 1;
+    final newOffset = targetDay - currentDayIndex;
+    if (newOffset != _ringDayOffset) {
+      HapticFeedback.selectionClick();
+      setState(() => _ringDayOffset = newOffset);
     }
   }
 
@@ -115,7 +148,6 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
       return;
     }
 
-    // Confirmar inicio de nuevo periodo hoy con onda coral animada
     final reducedMotion =
         ref.read(userProfileProvider).valueOrNull?.animacionesReducidas ?? false;
     if (!reducedMotion) {
@@ -148,12 +180,29 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
   Widget build(BuildContext context) {
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final analysis = ref.watch(cycleAnalysisProvider);
+    final engine = ref.watch(cycleEngineProvider);
+    final input = ref.watch(cycleEngineInputProvider);
     final periods = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
     final hasOpenPeriod = periods.any((p) => p.fechaFin == null);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    final today = analysis.todayStatus;
+    // Sincronizar widget nativo de Android inmediatamente al cambiar el análisis
+    if (profile != null) {
+      AndroidWidgetService.syncFromAnalysis(
+        analysis: analysis,
+        discreetMode: profile.modoDiscreto,
+        discreetText: profile.textoWidgetDiscreto,
+      );
+    }
+
+    final inspectedDateIso = _ringDayOffset == 0
+        ? analysis.todayStatus.dateIso
+        : LocalDateUtil.addDays(analysis.todayStatus.dateIso, _ringDayOffset);
+    final inspectedStatus = _ringDayOffset == 0
+        ? analysis.todayStatus
+        : engine.evaluateDateForInput(input, inspectedDateIso);
+
     final currentWindow =
         analysis.projectedCycles.isNotEmpty ? analysis.projectedCycles.first : null;
     int? fertileStartDay;
@@ -183,98 +232,143 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     final greeting = (profile?.nombreApodo.trim().isNotEmpty ?? false)
         ? 'Hola, ${profile!.nombreApodo.trim()}'
         : 'Hoy en Lúa';
+    final baseDayIndex = analysis.todayStatus.cycleDayNumber ?? 1;
+    const ringDimension = 276.0;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(greeting),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Chip(
-              avatar: const Icon(Icons.lock_outline_rounded, size: 16),
-              label: Text(
-                analysis.confidence.displayEs,
-                style: theme.textTheme.labelSmall,
-              ),
-            ),
+          IconButton(
+            tooltip: 'Compartir mi estado de hoy',
+            icon: const Icon(Icons.favorite_border_rounded),
+            onPressed: () {
+              showDialog<void>(
+                context: context,
+                builder: (_) => const ShareMoodCardDialog(),
+              );
+            },
+          ),
+          IconButton(
+            tooltip: 'Alivio rápido para cólicos',
+            icon: const Icon(Icons.self_improvement_rounded),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const CrampsReliefScreen()),
+              );
+            },
           ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 100),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 100),
         children: [
-          // Anillo interactivo central del ciclo
           Center(
-            child: SizedBox(
-              width: 276,
-              height: 276,
-              child: AnimatedBuilder(
-                animation: _waveController,
-                builder: (context, child) {
-                  return CustomPaint(
-                    painter: CycleRingPainter(
-                      totalDays: analysis.estimatedCycleLength,
-                      activeDayIndex: today.cycleDayNumber ?? 1,
-                      periodLength: analysis.estimatedPeriodLength,
-                      fertileStartDay: fertileStartDay,
-                      fertileEndDay: fertileEndDay,
-                      ovulationDay: ovuDay,
-                      activeKind: today.kind,
-                      waveProgress: _waveController.value,
-                      isDark: isDark,
-                      hideFertility: UserGoalMode.fromDb(
-                        profile?.modoObjetivo ?? 'ciclo',
-                      ).hidesFertilityAndOvulation,
-                    ),
-                    child: child,
-                  );
-                },
-                child: Padding(
-                  padding: const EdgeInsets.all(42),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        LocalDateUtil.formatDayMonthEs(today.dateIso),
-                        style: theme.textTheme.labelLarge,
+            child: Chip(
+              avatar: const Icon(Icons.touch_app_rounded, size: 15),
+              label: Text(
+                _ringDayOffset == 0
+                    ? '${analysis.confidence.displayEs} · Gira el anillo para explorar días'
+                    : 'Explorando ${LocalDateUtil.formatDayMonthEs(inspectedDateIso)}',
+                style: theme.textTheme.labelSmall,
+              ),
+              onDeleted: _ringDayOffset != 0
+                  ? () => setState(() => _ringDayOffset = 0)
+                  : null,
+              deleteButtonTooltipMessage: 'Volver a hoy',
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          // Anillo interactivo con giro táctil háptico
+          Center(
+            child: GestureDetector(
+              onTapDown: (d) => _handleRingPointer(
+                d.localPosition,
+                const Size(ringDimension, ringDimension),
+                analysis.estimatedCycleLength,
+                baseDayIndex,
+              ),
+              onPanUpdate: (d) => _handleRingPointer(
+                d.localPosition,
+                const Size(ringDimension, ringDimension),
+                analysis.estimatedCycleLength,
+                baseDayIndex,
+              ),
+              child: SizedBox(
+                width: ringDimension,
+                height: ringDimension,
+                child: AnimatedBuilder(
+                  animation: _waveController,
+                  builder: (context, child) {
+                    return CustomPaint(
+                      painter: CycleRingPainter(
+                        totalDays: analysis.estimatedCycleLength,
+                        activeDayIndex: (baseDayIndex + _ringDayOffset)
+                            .clamp(1, analysis.estimatedCycleLength),
+                        periodLength: analysis.estimatedPeriodLength,
+                        fertileStartDay: fertileStartDay,
+                        fertileEndDay: fertileEndDay,
+                        ovulationDay: ovuDay,
+                        activeKind: inspectedStatus.kind,
+                        waveProgress: _waveController.value,
+                        isDark: isDark,
+                        hideFertility: UserGoalMode.fromDb(
+                          profile?.modoObjetivo ?? 'ciclo',
+                        ).hidesFertilityAndOvulation,
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        today.primaryTitle,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.headlineSmall,
-                      ),
-                      const SizedBox(height: 6),
-                      if (today.probabilityLabel != PregnancyProbabilityLabel.oculta)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            'Probabilidad: ${today.probabilityLabel.displayEs}',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: theme.colorScheme.onPrimaryContainer,
-                            ),
-                          ),
+                      child: child,
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(42),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          LocalDateUtil.formatDayMonthEs(inspectedStatus.dateIso),
+                          style: theme.textTheme.labelLarge,
                         ),
-                      if (analysis.daysUntilNextPeriod != null &&
-                          today.kind != CycleDayKind.confirmedPeriod) ...[
                         const SizedBox(height: 6),
                         Text(
-                          analysis.daysUntilNextPeriod == 0
-                              ? 'Periodo previsto hoy'
-                              : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
+                          inspectedStatus.primaryTitle,
                           textAlign: TextAlign.center,
-                          style: theme.textTheme.labelSmall,
+                          style: theme.textTheme.headlineSmall,
                         ),
+                        const SizedBox(height: 6),
+                        if (inspectedStatus.probabilityLabel !=
+                            PregnancyProbabilityLabel.oculta)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'Probabilidad: ${inspectedStatus.probabilityLabel.displayEs}',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: theme.colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        if (_ringDayOffset == 0 &&
+                            analysis.daysUntilNextPeriod != null &&
+                            inspectedStatus.kind != CycleDayKind.confirmedPeriod) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            analysis.daysUntilNextPeriod == 0
+                                ? 'Periodo previsto hoy'
+                                : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.labelSmall,
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -283,7 +377,6 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
           const SizedBox(height: 12),
 
-          // Botón redondeado principal debajo del anillo
           Center(
             child: FilledButton.icon(
               onPressed: _handlePeriodButton,
@@ -298,19 +391,24 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
           const SizedBox(height: 16),
 
-          // Tarjeta de contexto del día (separa "Sin pendientes" de "día seguro")
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Resumen de hoy', style: theme.textTheme.titleMedium),
+                  Text(
+                    _ringDayOffset == 0
+                        ? 'Resumen de hoy'
+                        : 'Vista previa · ${LocalDateUtil.formatShortEs(inspectedDateIso)}',
+                    style: theme.textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 6),
-                  Text(today.subtitle, style: theme.textTheme.bodyLarge),
+                  Text(inspectedStatus.subtitle, style: theme.textTheme.bodyLarge),
                   const SizedBox(height: 6),
-                  Text(today.probabilityContext, style: theme.textTheme.bodyMedium),
-                  if (today.protectionNote != null) ...[
+                  Text(inspectedStatus.probabilityContext,
+                      style: theme.textTheme.bodyMedium),
+                  if (inspectedStatus.protectionNote != null) ...[
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -319,7 +417,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            today.protectionNote!,
+                            inspectedStatus.protectionNote!,
                             style: theme.textTheme.labelLarge,
                           ),
                         ),
@@ -330,6 +428,46 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
               ),
             ),
           ),
+
+          // Recordatorio suave de conocimiento habitual de mamas (días 7 a 10 del ciclo)
+          if (analysis.todayStatus.cycleDayNumber != null &&
+              analysis.todayStatus.cycleDayNumber! >= 7 &&
+              analysis.todayStatus.cycleDayNumber! <= 10) ...[
+            const SizedBox(height: 12),
+            Card(
+              color: LuaColors.ovulation.background,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.favorite_rounded,
+                        color: LuaColors.ovulation.accessibleText),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Ventana cómoda de conocimiento de mamas (días 7–10)',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: LuaColors.ovulation.accessibleText,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'En estos días suele bajar la sensibilidad hormonal. Familiarizarte con el aspecto y textura habituales de tu tejido mamario ayuda a notar cualquier cambio nuevo y comentarlo en consulta.',
+                            style: theme.textTheme.bodyMedium
+                                ?.copyWith(color: LuaColors.inkPrimary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
 
           if (analysis.suggestCloseOpenPeriod) ...[
             const SizedBox(height: 12),
@@ -406,9 +544,8 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                           const SizedBox(height: 4),
                           Text(
                             analysis.emergencyContraceptionReason!,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: LuaColors.inkPrimary,
-                            ),
+                            style: theme.textTheme.bodyMedium
+                                ?.copyWith(color: LuaColors.inkPrimary),
                           ),
                         ],
                       ),
@@ -421,7 +558,6 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
           const SizedBox(height: 12),
 
-          // Estadísticas rápidas del motor adaptativo
           Row(
             children: [
               Expanded(

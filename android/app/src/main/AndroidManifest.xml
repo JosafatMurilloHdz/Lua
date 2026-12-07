@@ -68,6 +68,30 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".LuaWidgetSmallProvider"
+            android:label="Lúa Compacto (2x2)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_lua_small_info" />
+        </receiver>
+
+        <receiver
+            android:name=".LuaWidgetWideProvider"
+            android:label="Lúa Barra (4x1)"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_lua_wide_info" />
+        </receiver>
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
