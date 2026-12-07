@@ -106,10 +106,8 @@ class BackupPayloadService {
         await _db.into(_db.recordatoriosProgramados).insert(data.toCompanion(true));
       }
 
-      for (final raw in (tables['estado_respaldo_nube'] as List<dynamic>? ?? const [])) {
-        final data = EstadoRespaldoNubeData.fromJson(Map<String, dynamic>.from(raw as Map));
-        await _db.into(_db.estadoRespaldoNube).insert(data.toCompanion(true));
-      }
+      // No se importa `estado_respaldo_nube` de otro dispositivo para evitar arrastrar
+      // un `hashContenidoLogico` o cuenta remota ajenos que omitan futuros respaldos.
     });
 
     await _db.ensureDefaultProfile();

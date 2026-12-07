@@ -8,6 +8,7 @@ import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/security/envelope_backup_crypto.dart';
+import '../../core/security/local_key_manager.dart';
 import '../../core/security/reminder_alarm_service.dart';
 import '../../core/security/screen_security_service.dart';
 import '../../core/theme/lua_theme.dart';
@@ -533,7 +534,7 @@ class ProfileScreen extends ConsumerWidget {
               controller: passCtrl,
               obscureText: true,
               decoration: const InputDecoration(
-                labelText: 'Contraseña de respaldo (mín. 6 caracteres)',
+                labelText: 'Contraseña de respaldo (mín. 8 caracteres)',
               ),
             ),
           ],
@@ -550,12 +551,35 @@ class ProfileScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (proceed != true || passCtrl.text.trim().length < 6) return;
+    final password = passCtrl.text;
+    passCtrl.dispose();
+    if (proceed != true) return;
+    if (password.length < 8 || password.trim().isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('La contraseña debe tener al menos 8 caracteres.'),
+          ),
+        );
+      }
+      return;
+    }
 
     try {
-      await drive.connectGoogleAccount();
+      final connected = await drive.connectGoogleAccount();
+      if (!connected) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Se canceló la vinculación con Google Drive. No se modificó ningún respaldo.'),
+            ),
+          );
+        }
+        return;
+      }
+
       final res = await drive.configureBackupPassphraseAndUpload(
-        backupPassword: passCtrl.text.trim(),
+        backupPassword: password,
       );
       if (!context.mounted) return;
       await showDialog<void>(
@@ -569,30 +593,40 @@ class ProfileScreen extends ConsumerWidget {
               Text(
                 res.uploaded
                     ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
-                    : 'Cifrado configurado localmente (conecta OAuth en Google Cloud para subir a Drive).',
+                    : 'Cifrado configurado localmente; el respaldo se subirá al completar la sesión OAuth.',
               ),
               const SizedBox(height: 12),
               SelectableText(
                 res.recoveryCode,
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
               ),
+              const SizedBox(height: 8),
+              const Text(
+                'Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
+                style: TextStyle(fontSize: 12),
+              ),
             ],
           ),
           actions: [
             TextButton(
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: res.recoveryCode));
-                Navigator.pop(ctx);
+              onPressed: () async {
+                await ScreenSecurityService.copySensitiveText(
+                  res.recoveryCode,
+                  label: 'Código de recuperación Lúa',
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
               },
               child: const Text('Copiar y cerrar'),
             ),
           ],
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('No se pudo conectar Google Drive: $e')),
+          const SnackBar(
+            content: Text('No se pudo completar el respaldo en Google Drive. Intenta de nuevo.'),
+          ),
         );
       }
     }
@@ -612,7 +646,7 @@ class ProfileScreen extends ConsumerWidget {
             IncognitoTextField(
               controller: passCtrl,
               obscureText: true,
-              decoration: const InputDecoration(labelText: 'Contraseña (mín. 6 caracteres)'),
+              decoration: const InputDecoration(labelText: 'Contraseña (mín. 8 caracteres)'),
             ),
             const SizedBox(height: 12),
             const Text('Código de recuperación (guárdalo fuera del celular):'),
@@ -626,34 +660,67 @@ class ProfileScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (ok != true || passCtrl.text.trim().length < 6) return;
+    final password = passCtrl.text;
+    passCtrl.dispose();
+    if (ok != true) return;
+    if (password.length < 8 || password.trim().isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('La contraseña debe tener al menos 8 caracteres.'),
+          ),
+        );
+      }
+      return;
+    }
 
-    final db = ref.read(appDatabaseProvider);
-    final payload = await BackupPayloadService(db).exportLogicalPayload();
-    final dek = await ref.read(localKeyManagerProvider).getOrCreateBackupDek();
-    final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
-      logicalPayload: payload,
-      dek: dek,
-      backupPassword: passCtrl.text.trim(),
-      recoveryCode: recovery,
-    );
-    final uri = await SafBackupService(
-      biometricLockService: ref.read(biometricLockServiceProvider),
-    ).exportEncryptedBackup(
-      encryptedBytes: encrypted,
-      suggestedFileName: 'lua_${LocalDateUtil.todayIso()}.luabackup',
-    );
-    if (context.mounted && uri != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Respaldo local cifrado guardado correctamente.')),
+    try {
+      final db = ref.read(appDatabaseProvider);
+      final payload = await BackupPayloadService(db).exportLogicalPayload();
+      // DEK efímera exclusiva para el archivo SAF exportado (no altera la DEK de Drive)
+      final safDek = LocalKeyManager.generateRandomBytes(32);
+      final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
+        logicalPayload: payload,
+        dek: safDek,
+        backupPassword: password,
+        recoveryCode: recovery,
       );
+      final uri = await SafBackupService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).exportEncryptedBackup(
+        encryptedBytes: encrypted,
+        suggestedFileName: 'lua_${LocalDateUtil.todayIso()}.luabackup',
+      );
+      if (context.mounted && uri != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Respaldo local cifrado guardado correctamente.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo exportar el archivo cifrado. Intenta de nuevo.'),
+          ),
+        );
+      }
     }
   }
 
   Future<void> _importSaf(BuildContext context, WidgetRef ref) async {
-    final bytes = await SafBackupService(
-      biometricLockService: ref.read(biometricLockServiceProvider),
-    ).importEncryptedBackup();
+    Uint8List? bytes;
+    try {
+      bytes = await SafBackupService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).importEncryptedBackup();
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo leer el archivo seleccionado.')),
+        );
+      }
+      return;
+    }
     if (bytes == null || !context.mounted) return;
 
     final secretCtrl = TextEditingController();
@@ -688,30 +755,54 @@ class ProfileScreen extends ConsumerWidget {
         ),
       ),
     );
-    if (ok != true || secretCtrl.text.trim().isEmpty) return;
+    final secret = secretCtrl.text;
+    secretCtrl.dispose();
+    if (ok != true || secret.isEmpty) return;
 
     try {
       final res = useRecovery
           ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
               encryptedBytes: bytes,
-              recoveryCode: secretCtrl.text.trim(),
+              recoveryCode: secret,
             )
           : await EnvelopeBackupCrypto.decryptWithPassword(
               encryptedBytes: bytes,
-              backupPassword: secretCtrl.text.trim(),
+              backupPassword: secret,
             );
-      await BackupPayloadService(ref.read(appDatabaseProvider))
-          .importLogicalPayload(res.payload);
-      await ref.read(localKeyManagerProvider).saveBackupDek(res.dek);
+      final db = ref.read(appDatabaseProvider);
+      await BackupPayloadService(db).importLogicalPayload(res.payload);
+
+      // Guardar DEK y encabezado juntos para mantener sincronía con respaldos silenciosos
+      final header = EnvelopeBackupCrypto.extractHeader(bytes);
+      await ref.read(localKeyManagerProvider).saveBackupDekAndHeader(
+            dek: res.dek,
+            header: header,
+          );
+
+      // Reaplicar configuración restaurada (FLAG_SECURE y alarmas locales)
+      final restoredProfile = await db.ensureDefaultProfile();
+      await ScreenSecurityService.setFlagSecure(restoredProfile.pantallaSegura);
+      await ReminderAlarmService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).syncFromDatabase(db);
+
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Historial restaurado con éxito.')),
         );
       }
-    } catch (e) {
+    } on BackupDecryptionException catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error al restaurar: $e')),
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo restaurar el respaldo. Verifica el archivo y la contraseña.'),
+          ),
         );
       }
     }

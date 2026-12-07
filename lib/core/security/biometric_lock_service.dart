@@ -10,17 +10,51 @@ class BiometricLockService {
 
   final LocalAuthentication _auth;
 
+  static const Duration _maxInternalIntentAge = Duration(seconds: 90);
+
   DateTime? _backgroundSince;
   bool _suppressNextResumeLock = false;
+  bool _pausedDuringInternalIntent = false;
+  DateTime? _internalIntentMarkedAt;
+
+  bool get isInternalIntentInProgress {
+    if (!_suppressNextResumeLock) return false;
+    final markedAt = _internalIntentMarkedAt;
+    if (markedAt != null && DateTime.now().difference(markedAt) > _maxInternalIntentAge) {
+      _clearInternalIntent();
+      return false;
+    }
+    return true;
+  }
 
   /// Marca que la app va a lanzar un intent interno (SAF, OAuth u OTA) y no debe volver
   /// a pedir biometría al regresar de inmediato.
   void markInternalOsIntentInProgress() {
     _suppressNextResumeLock = true;
+    _pausedDuringInternalIntent = false;
+    _internalIntentMarkedAt = DateTime.now();
+  }
+
+  /// Debe llamarse en `finally` al concluir el intent interno.
+  /// Si el intent se canceló o falló sin llegar a pausar la Activity, limpia la bandera
+  /// para que el siguiente paso a segundo plano sí active el bloqueo biométrico.
+  void finishInternalOsIntent() {
+    if (_suppressNextResumeLock && !_pausedDuringInternalIntent) {
+      _clearInternalIntent();
+    }
+  }
+
+  void _clearInternalIntent() {
+    _suppressNextResumeLock = false;
+    _pausedDuringInternalIntent = false;
+    _internalIntentMarkedAt = null;
   }
 
   void onAppPaused() {
-    if (_suppressNextResumeLock) return;
+    if (isInternalIntentInProgress) {
+      _pausedDuringInternalIntent = true;
+      return;
+    }
     _backgroundSince = DateTime.now();
   }
 
@@ -29,8 +63,8 @@ class BiometricLockService {
     required bool biometricEnabled,
     required int gracePeriodSeconds,
   }) {
-    if (_suppressNextResumeLock) {
-      _suppressNextResumeLock = false;
+    if (isInternalIntentInProgress) {
+      _clearInternalIntent();
       _backgroundSince = null;
       return false;
     }

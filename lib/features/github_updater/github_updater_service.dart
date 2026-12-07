@@ -169,12 +169,21 @@ class GithubUpdaterService {
     return false;
   }
 
-  /// Descarga el APK con reporte de progreso, valida su SHA-256 y devuelve el archivo listo.
+  static final RegExp _sha256HexRegex = RegExp(r'^[0-9a-f]{64}$');
+
+  /// Descarga el APK con reporte de progreso, valida obligatoriamente su SHA-256 y devuelve el archivo listo.
   Future<File> downloadAndVerifyApk({
     required ReleaseUpdateInfo release,
     required void Function(double progress) onProgress,
     CancelToken? cancelToken,
   }) async {
+    final expectedHash = release.sha256.toLowerCase().trim();
+    if (!_sha256HexRegex.hasMatch(expectedHash)) {
+      throw Exception(
+        'La publicación no incluye un código SHA-256 válido. Se canceló la descarga por seguridad.',
+      );
+    }
+
     final dir = await _getOtaCacheDir();
     if (!await dir.exists()) {
       await dir.create(recursive: true);
@@ -196,15 +205,13 @@ class GithubUpdaterService {
       },
     );
 
-    // Verificar integridad de la descarga mediante SHA-256
-    if (release.sha256.isNotEmpty) {
-      final digest = await computeFileSha256(targetFile);
-      if (digest.toLowerCase() != release.sha256.toLowerCase()) {
-        await targetFile.delete();
-        throw Exception(
-          'La verificación SHA-256 de la descarga falló. Se eliminó el archivo por seguridad.',
-        );
-      }
+    // Verificar integridad obligatoria de la descarga mediante SHA-256
+    final digest = await computeFileSha256(targetFile);
+    if (digest.toLowerCase() != expectedHash) {
+      await targetFile.delete();
+      throw Exception(
+        'La verificación SHA-256 de la descarga falló. Se eliminó el archivo por seguridad.',
+      );
     }
 
     return targetFile;
@@ -225,16 +232,24 @@ class GithubUpdaterService {
 
   Future<void> openUnknownSourcesSettings() async {
     _biometricLockService?.markInternalOsIntentInProgress();
-    await _otaChannel.invokeMethod<bool>('openUnknownSourcesSettings');
+    try {
+      await _otaChannel.invokeMethod<bool>('openUnknownSourcesSettings');
+    } finally {
+      _biometricLockService?.finishInternalOsIntent();
+    }
   }
 
   /// Invoca al PackageInstaller nativo de Android mediante FileProvider.
   Future<void> launchNativeInstaller(File apkFile) async {
     _biometricLockService?.markInternalOsIntentInProgress();
-    await _otaChannel.invokeMethod<bool>(
-      'installApk',
-      {'apkPath': apkFile.path},
-    );
+    try {
+      await _otaChannel.invokeMethod<bool>(
+        'installApk',
+        {'apkPath': apkFile.path},
+      );
+    } finally {
+      _biometricLockService?.finishInternalOsIntent();
+    }
   }
 
   Future<Directory> _getOtaCacheDir() async {

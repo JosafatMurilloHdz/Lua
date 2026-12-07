@@ -36,12 +36,47 @@ class Argon2Params {
         'hash_length': hashLength,
       };
 
-  factory Argon2Params.fromJson(Map<String, dynamic> json) => Argon2Params(
-        memoryKiB: (json['memory_kib'] as num).toInt(),
-        iterations: (json['iterations'] as num).toInt(),
-        parallelism: (json['parallelism'] as num).toInt(),
-        hashLength: (json['hash_length'] as num?)?.toInt() ?? 32,
+  static const int minMemoryKiB = 1024; // 1 MiB mínimo (permite tests)
+  static const int maxMemoryKiB = 262144; // 256 MiB máximo (previene OOM/DoS)
+  static const int minIterations = 1;
+  static const int maxIterations = 20;
+  static const int minParallelism = 1;
+  static const int maxParallelism = 8;
+
+  factory Argon2Params.fromJson(Map<String, dynamic> json) {
+    final alg = json['algorithm'];
+    if (alg != null && alg != 'argon2id') {
+      throw BackupDecryptionException('Algoritmo KDF no soportado: $alg');
+    }
+    final mem = json['memory_kib'];
+    final iter = json['iterations'];
+    final par = json['parallelism'];
+    final hashLen = json['hash_length'] ?? 32;
+    if (mem is! num || iter is! num || par is! num || hashLen is! num) {
+      throw BackupDecryptionException('Parámetros KDF inválidos en el encabezado.');
+    }
+    final memoryKiB = mem.toInt();
+    final iterations = iter.toInt();
+    final parallelism = par.toInt();
+    final hashLength = hashLen.toInt();
+    if (memoryKiB < minMemoryKiB ||
+        memoryKiB > maxMemoryKiB ||
+        iterations < minIterations ||
+        iterations > maxIterations ||
+        parallelism < minParallelism ||
+        parallelism > maxParallelism ||
+        hashLength != 32) {
+      throw BackupDecryptionException(
+        'Parámetros Argon2id fuera de rango seguro (memoria=$memoryKiB KiB, iter=$iterations, p=$parallelism).',
       );
+    }
+    return Argon2Params(
+      memoryKiB: memoryKiB,
+      iterations: iterations,
+      parallelism: parallelism,
+      hashLength: hashLength,
+    );
+  }
 }
 
 /// Excepción lanzada cuando falla el descifrado, la contraseña o la integridad AAD.
@@ -164,8 +199,8 @@ class EnvelopeBackupCrypto {
     if (dek.length != 32) {
       throw ArgumentError('La DEK debe medir exactamente 32 bytes (256 bits).');
     }
-    if (backupPassword.trim().length < 6) {
-      throw ArgumentError('La contraseña de respaldo debe tener al menos 6 caracteres.');
+    if (backupPassword.length < 8 || backupPassword.trim().isEmpty) {
+      throw ArgumentError('La contraseña de respaldo debe tener al menos 8 caracteres.');
     }
 
     final normalizedRecovery = normalizeRecoveryCode(recoveryCode);
@@ -337,11 +372,18 @@ class EnvelopeBackupCrypto {
       throw BackupDecryptionException('Formato de sobre criptográfico no reconocido.');
     }
 
-    final argon2Params = Argon2Params.fromJson(
-      Map<String, dynamic>.from(headerRaw['kdf'] as Map),
-    );
+    final kdfRaw = headerRaw['kdf'];
+    if (kdfRaw is! Map) {
+      throw BackupDecryptionException('Parámetros KDF ausentes o dañados en el respaldo.');
+    }
+    final argon2Params = Argon2Params.fromJson(Map<String, dynamic>.from(kdfRaw));
+
     final blockKey = useRecoveryBlock ? 'wrapped_dek_recovery' : 'wrapped_dek_password';
-    final wrappedBlock = Map<String, dynamic>.from(headerRaw[blockKey] as Map);
+    final wrappedBlockRaw = headerRaw[blockKey];
+    if (wrappedBlockRaw is! Map) {
+      throw BackupDecryptionException('Bloque criptográfico de llave ausente o dañado.');
+    }
+    final wrappedBlock = Map<String, dynamic>.from(wrappedBlockRaw);
 
     final dek = await _unwrapDekWithSecret(
       wrappedBlock: wrappedBlock,
@@ -351,9 +393,22 @@ class EnvelopeBackupCrypto {
 
     final canonicalHeader = canonicalJsonEncode(headerRaw);
     final aad = utf8.encode(canonicalHeader);
-    final payloadNonce = base64Decode(headerRaw['payload_nonce'] as String);
-    final ciphertext = base64Decode(envelope['ciphertext'] as String);
-    final macBytes = base64Decode(envelope['mac'] as String);
+    final Uint8List payloadNonce;
+    final Uint8List ciphertext;
+    final Uint8List macBytes;
+    try {
+      final nonceStr = headerRaw['payload_nonce'];
+      final cipherStr = envelope['ciphertext'];
+      final macStr = envelope['mac'];
+      if (nonceStr is! String || cipherStr is! String || macStr is! String) {
+        throw const FormatException('Campos binarios inválidos');
+      }
+      payloadNonce = base64Decode(nonceStr);
+      ciphertext = base64Decode(cipherStr);
+      macBytes = base64Decode(macStr);
+    } catch (_) {
+      throw BackupDecryptionException('Estructura cifrada del respaldo incompleta o corrupta.');
+    }
 
     final aesGcm = AesGcm.with256bits();
     final List<int> decryptedGzip;
@@ -413,10 +468,28 @@ class EnvelopeBackupCrypto {
     required String secret,
     required Argon2Params params,
   }) async {
-    final salt = base64Decode(wrappedBlock['salt'] as String);
-    final nonce = base64Decode(wrappedBlock['nonce'] as String);
-    final ciphertext = base64Decode(wrappedBlock['ciphertext'] as String);
-    final macBytes = base64Decode(wrappedBlock['mac'] as String);
+    final Uint8List salt;
+    final Uint8List nonce;
+    final Uint8List ciphertext;
+    final Uint8List macBytes;
+    try {
+      final saltStr = wrappedBlock['salt'];
+      final nonceStr = wrappedBlock['nonce'];
+      final cipherStr = wrappedBlock['ciphertext'];
+      final macStr = wrappedBlock['mac'];
+      if (saltStr is! String ||
+          nonceStr is! String ||
+          cipherStr is! String ||
+          macStr is! String) {
+        throw const FormatException('Campos del bloque envuelto inválidos');
+      }
+      salt = base64Decode(saltStr);
+      nonce = base64Decode(nonceStr);
+      ciphertext = base64Decode(cipherStr);
+      macBytes = base64Decode(macStr);
+    } catch (_) {
+      throw BackupDecryptionException('El bloque de llave del respaldo está corrupto.');
+    }
 
     final kek = await _deriveArgon2Key(secret: secret, salt: salt, params: params);
     final aesGcm = AesGcm.with256bits();

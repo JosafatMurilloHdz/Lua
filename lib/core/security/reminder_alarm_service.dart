@@ -37,6 +37,8 @@ class ReminderAlarmService {
       await _channel.invokeMethod<bool>('openExactAlarmSettings');
     } on MissingPluginException {
       // No-op en pruebas unitarias
+    } finally {
+      _biometricLockService?.finishInternalOsIntent();
     }
   }
 

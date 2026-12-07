@@ -1,12 +1,16 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lua_ciclo/core/security/biometric_lock_service.dart';
 import 'package:lua_ciclo/core/security/envelope_backup_crypto.dart';
 import 'package:lua_ciclo/core/security/local_key_manager.dart';
 import 'package:lua_ciclo/features/github_updater/github_updater_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('Cifrado de sobre (.luabackup) — Argon2id + AES-256-GCM + AAD', () {
     final samplePayload = <String, dynamic>{
       'backup_format_version': 1,
@@ -66,6 +70,22 @@ void main() {
       expect(byRecovery.payload['tables']['perfil_usuaria'][0]['nombreApodo'], 'Sofía');
     });
 
+    test('Rechaza contraseña menor de 8 caracteres', () async {
+      final dek = LocalKeyManager.generateRandomBytes(32);
+      final recovery = EnvelopeBackupCrypto.generateRecoveryCode();
+      expect(
+        () => EnvelopeBackupCrypto.encryptEnvelope(
+          logicalPayload: samplePayload,
+          dek: dek,
+          backupPassword: '1234567',
+          recoveryCode: recovery,
+          argon2Params: const Argon2Params.fastForTesting(),
+          runInIsolate: false,
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
     test('Rechaza contraseña incorrecta y código de recuperación incorrecto', () async {
       final dek = LocalKeyManager.generateRandomBytes(32);
       final recovery = EnvelopeBackupCrypto.generateRecoveryCode();
@@ -118,6 +138,53 @@ void main() {
         () => EnvelopeBackupCrypto.decryptWithPassword(
           encryptedBytes: tampered,
           backupPassword: 'ClaveAadTest!',
+          runInIsolate: false,
+        ),
+        throwsA(isA<BackupDecryptionException>()),
+      );
+    });
+
+    test('Rechaza parámetros KDF hostiles (DoS) o tipos corruptos con BackupDecryptionException', () async {
+      final hostileEnvelope = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'header': {
+              'magic': EnvelopeBackupCrypto.magicFormat,
+              'kdf': {
+                'algorithm': 'argon2id',
+                'memory_kib': 999999999,
+                'iterations': 500,
+                'parallelism': 1,
+                'hash_length': 32,
+              },
+              'wrapped_dek_password': {},
+            },
+          }),
+        ),
+      );
+      expect(
+        () => EnvelopeBackupCrypto.decryptWithPassword(
+          encryptedBytes: hostileEnvelope,
+          backupPassword: 'PasswordValida1!',
+          runInIsolate: false,
+        ),
+        throwsA(isA<BackupDecryptionException>()),
+      );
+
+      final malformedTypes = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'header': {
+              'magic': EnvelopeBackupCrypto.magicFormat,
+              'kdf': 'no_es_un_mapa',
+            },
+          }),
+        ),
+      );
+      expect(
+        () => EnvelopeBackupCrypto.decryptWithPassword(
+          encryptedBytes: malformedTypes,
+          backupPassword: 'PasswordValida1!',
           runInIsolate: false,
         ),
         throwsA(isA<BackupDecryptionException>()),
@@ -211,7 +278,70 @@ void main() {
     });
   });
 
-  group('Actualizador OTA GitHub Releases — comparación de versiones', () {
+  group('LocalKeyManager y BiometricLockService — integridad y privacidad', () {
+    setUp(() {
+      FlutterSecureStorage.setMockInitialValues({});
+    });
+
+    test('No sobrescribe llave de BD si el archivo ya existe y falta llave en Keystore', () async {
+      final km = LocalKeyManager();
+      await expectLater(
+        km.getOrCreateDatabaseKeyHex(databaseFileExists: true),
+        throwsA(isA<DatabaseKeyMissingException>()),
+      );
+      // En instalación limpia sí crea llave válida de 64 caracteres hex
+      final created = await km.getOrCreateDatabaseKeyHex(databaseFileExists: false);
+      expect(created.length, 64);
+    });
+
+    test('Detecta desincronización entre DEK y encabezado A/B y limpia todo en wipe', () async {
+      final km = LocalKeyManager();
+      final dek1 = LocalKeyManager.generateRandomBytes(32);
+      final header = {'magic': EnvelopeBackupCrypto.magicFormat};
+
+      await km.saveBackupDekAndHeader(dek: dek1, header: header);
+      final verified = await km.readVerifiedBackupMaterial();
+      expect(verified, isNotNull);
+      expect(verified!.dek, equals(dek1));
+
+      // Si otra operación sobrescribe solo la DEK, la verificación debe rechazar el material
+      final dek2 = LocalKeyManager.generateRandomBytes(32);
+      await km.saveBackupDek(dek2);
+      expect(await km.readVerifiedBackupMaterial(), isNull);
+
+      // Tras wipe, todo el material de respaldo desaparece
+      await km.saveBackupDekAndHeader(dek: dek1, header: header);
+      await km.clearCloudAndBackupKeys();
+      expect(await km.readBackupDek(), isNull);
+      expect(await km.readVerifiedBackupMaterial(), isNull);
+    });
+
+    test('BiometricLockService limpia bandera de intent interno si nunca pausó la app', () {
+      final lock = BiometricLockService();
+      lock.markInternalOsIntentInProgress();
+      // El intent se canceló sin pausar la Activity
+      lock.finishInternalOsIntent();
+      expect(lock.isInternalIntentInProgress, isFalse);
+
+      // La siguiente salida real a background SÍ bloquea al volver (con gracia 0 s)
+      lock.onAppPaused();
+      expect(
+        lock.shouldLockOnResume(biometricEnabled: true, gracePeriodSeconds: 0),
+        isTrue,
+      );
+
+      // Si el intent SÍ pausó la Activity, suprime el bloqueo solo en ese regreso
+      lock.markInternalOsIntentInProgress();
+      lock.onAppPaused();
+      lock.finishInternalOsIntent();
+      expect(
+        lock.shouldLockOnResume(biometricEnabled: true, gracePeriodSeconds: 0),
+        isFalse,
+      );
+    });
+  });
+
+  group('Actualizador OTA GitHub Releases — comparación de versiones y SHA-256 obligatorio', () {
     test('Detecta versiones nuevas por versionCode y semver', () {
       expect(
         GithubUpdaterService.isNewerVersion(
@@ -239,6 +369,26 @@ void main() {
           remoteBuild: 5,
         ),
         isFalse,
+      );
+    });
+
+    test('Rechaza descarga OTA si falta SHA-256 o tiene formato inválido', () async {
+      final updater = GithubUpdaterService();
+      const missingHashRelease = ReleaseUpdateInfo(
+        version: '1.1.0',
+        versionCode: 6,
+        apkUrl: 'https://example.com/app.apk',
+        sizeMb: 20.0,
+        sha256: '',
+        changelog: 'Test',
+        publishedAt: '2026-12-07T00:00:00Z',
+      );
+      await expectLater(
+        updater.downloadAndVerifyApk(
+          release: missingHashRelease,
+          onProgress: (_) {},
+        ),
+        throwsException,
       );
     });
   });

@@ -3,12 +3,16 @@ package app.luaciclo.android
 import android.Manifest
 import android.app.Activity
 import android.app.AlarmManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
@@ -63,6 +67,19 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                             result.success(enabled)
                         }
+                    }
+                    "copySensitiveText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val label = call.argument<String>("label") ?: "Lúa"
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = ClipData.newPlainText(label, text)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                        clipboard.setPrimaryClip(clip)
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

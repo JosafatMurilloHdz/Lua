@@ -17,15 +17,23 @@ class SafBackupService {
     required String suggestedFileName,
   }) async {
     _biometricLockService?.markInternalOsIntentInProgress();
-    return _channel.invokeMethod<String>('exportBackup', {
-      'fileName': suggestedFileName,
-      'bytes': encryptedBytes,
-    });
+    try {
+      return await _channel.invokeMethod<String>('exportBackup', {
+        'fileName': suggestedFileName,
+        'bytes': encryptedBytes,
+      });
+    } finally {
+      _biometricLockService?.finishInternalOsIntent();
+    }
   }
 
   /// Abre `ACTION_OPEN_DOCUMENT` para leer un archivo `.luabackup` elegido por la usuaria.
   Future<Uint8List?> importEncryptedBackup() async {
     _biometricLockService?.markInternalOsIntentInProgress();
-    return _channel.invokeMethod<Uint8List>('importBackup');
+    try {
+      return await _channel.invokeMethod<Uint8List>('importBackup');
+    } finally {
+      _biometricLockService?.finishInternalOsIntent();
+    }
   }
 }

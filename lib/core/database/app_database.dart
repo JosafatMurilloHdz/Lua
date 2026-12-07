@@ -38,11 +38,35 @@ class SqlCipherUnavailableException implements Exception {
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
+  static const String defaultDbFileName = 'lua_ciclo_encrypted.db';
+
+  /// Comprueba si ya existe un archivo de base de datos en disco.
+  static Future<bool> databaseFileExists({
+    String dbFileName = defaultDbFileName,
+  }) async {
+    final docsDir = await getApplicationDocumentsDirectory();
+    final dbFile = File(p.join(docsDir.path, dbFileName));
+    return dbFile.exists();
+  }
+
+  /// Elimina los archivos locales de la base de datos (`.db`, `-wal`, `-shm`) tras confirmación explícita.
+  static Future<void> deleteDatabaseFiles({
+    String dbFileName = defaultDbFileName,
+  }) async {
+    final docsDir = await getApplicationDocumentsDirectory();
+    for (final suffix in const ['', '-wal', '-shm']) {
+      final f = File(p.join(docsDir.path, '$dbFileName$suffix'));
+      if (await f.exists()) {
+        await f.delete();
+      }
+    }
+  }
+
   /// Abre la base de datos cifrada con SQLCipher (AES-256) y modo WAL en Android.
   /// Ejecuta verificación obligatoria `SELECT cipher_version();` antes de permitir lecturas/escrituras.
   static Future<AppDatabase> openEncrypted({
     required String encryptionKeyHex,
-    String dbFileName = 'lua_ciclo_encrypted.db',
+    String dbFileName = defaultDbFileName,
   }) async {
     if (Platform.isAndroid) {
       open.overrideFor(OperatingSystem.android, openCipherOnAndroid);

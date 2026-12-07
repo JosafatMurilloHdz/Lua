@@ -13,4 +13,17 @@ class ScreenSecurityService {
       // Ignorar en entornos de prueba sin canal nativo de Android.
     }
   }
+
+  /// Copia texto sensible marcándolo como `EXTRA_IS_SENSITIVE` en Android 13+
+  /// para evitar vistas previas en el portapapeles del sistema.
+  static Future<void> copySensitiveText(String text, {String label = 'Lúa'}) async {
+    try {
+      await _channel.invokeMethod<bool>('copySensitiveText', {
+        'label': label,
+        'text': text,
+      });
+    } on MissingPluginException {
+      await Clipboard.setData(ClipboardData(text: text));
+    }
+  }
 }

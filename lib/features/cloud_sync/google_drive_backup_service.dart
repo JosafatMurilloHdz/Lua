@@ -5,7 +5,6 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../../core/constants/app_config.dart';
@@ -16,7 +15,6 @@ import '../../core/security/local_key_manager.dart';
 import 'backup_payload_service.dart';
 
 const String kLuaDailyBackupTask = 'lua_daily_encrypted_drive_backup';
-const String _prefEnvelopeHeaderKey = 'lua_backup_envelope_header_v1';
 
 /// Punto de entrada de WorkManager para respaldos nocturnos automáticos sin Activity.
 @pragma('vm:entry-point')
@@ -25,7 +23,8 @@ void luaWorkmanagerDispatcher() {
     if (taskName != kLuaDailyBackupTask) return true;
     try {
       final keyManager = LocalKeyManager();
-      final dbKeyHex = await keyManager.getOrCreateDatabaseKeyHex();
+      final dbKeyHex = await keyManager.readDatabaseKeyHex();
+      if (dbKeyHex == null) return false;
       final db = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
       try {
         final driveService = GoogleDriveBackupService(
@@ -60,7 +59,7 @@ class DriveBackupFileMeta {
 /// Respaldo cifrado directo hacia el contenedor privado `appDataFolder` de Google Drive.
 /// - Solicita únicamente el alcance mínimo `drive.appdata`.
 /// - Conserva historial rotativo de las últimas 5 copias completas `.luabackup`.
-/// - Ejecuta respaldos silenciosos nocturnos mediante `WorkManager` usando la DEK del Keystore.
+/// - Ejecuta respaldos silenciosos nocturnos mediante `WorkManager` usando DEK y bloques A/B verificados.
 class GoogleDriveBackupService {
   GoogleDriveBackupService({
     required this.db,
@@ -94,13 +93,14 @@ class GoogleDriveBackupService {
   }
 
   /// Inicializa la tarea periódica diaria en segundo plano (Wi-Fi por defecto).
+  /// Usa `ExistingPeriodicWorkPolicy.keep` para no reiniciar el ciclo de 24 h al abrir la app.
   static Future<void> registerBackgroundSchedule({bool wifiOnly = true}) async {
     await Workmanager().initialize(luaWorkmanagerDispatcher);
     await Workmanager().registerPeriodicTask(
       kLuaDailyBackupTask,
       kLuaDailyBackupTask,
       frequency: const Duration(hours: 24),
-      existingWorkPolicy: ExistingPeriodicWorkPolicy.replace,
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
       constraints: Constraints(
         networkType: wifiOnly ? NetworkType.unmetered : NetworkType.connected,
         requiresBatteryNotLow: true,
@@ -112,53 +112,56 @@ class GoogleDriveBackupService {
   /// Nunca persiste el correo electrónico en texto plano: guarda un identificador opaco SHA-256.
   Future<bool> connectGoogleAccount() async {
     biometricLockService?.markInternalOsIntentInProgress();
-    final googleSignIn = _createGoogleSignIn();
-    final account = await googleSignIn.signIn();
-    if (account == null) return false;
+    try {
+      final googleSignIn = _createGoogleSignIn();
+      final account = await googleSignIn.signIn();
+      if (account == null) return false;
 
-    final auth = await account.authentication;
-    if (auth.accessToken == null || auth.accessToken!.isEmpty) {
-      return false;
+      final auth = await account.authentication;
+      if (auth.accessToken == null || auth.accessToken!.isEmpty) {
+        return false;
+      }
+
+      final opaqueId = sha256.convert(utf8.encode(account.id)).toString().substring(0, 16);
+      await _upsertCloudState(opaqueAccountId: opaqueId);
+      return true;
+    } finally {
+      biometricLockService?.finishInternalOsIntent();
     }
-
-    final opaqueId = sha256.convert(utf8.encode(account.id)).toString().substring(0, 16);
-    await _upsertCloudState(opaqueAccountId: opaqueId);
-    return true;
   }
 
   Future<void> disconnectGoogleAccount() async {
     final googleSignIn = _createGoogleSignIn();
     await googleSignIn.signOut();
-    await keyManager.saveGoogleRefreshToken(null);
+    await keyManager.clearCloudAndBackupKeys();
     await (db.delete(db.estadoRespaldoNube)
           ..where((t) => t.proveedor.equals('google_drive')))
         .go();
   }
 
-  /// Configura o rota la contraseña de respaldo + genera un nuevo código de recuperación,
-  /// creando una DEK fresca y guardando el encabezado de doble envoltura para WorkManager.
+  /// Configura o rota la contraseña de respaldo + genera un nuevo código de recuperación.
+  /// La DEK y el encabezado A/B solo se persisten juntos tras cifrar con éxito, evitando estados
+  /// desincronizados si algo falla a mitad del proceso.
   Future<({String recoveryCode, bool uploaded})> configureBackupPassphraseAndUpload({
     required String backupPassword,
     bool rotateExistingDek = false,
   }) async {
-    final dek = rotateExistingDek
-        ? await keyManager.rotateBackupDek()
-        : await keyManager.getOrCreateBackupDek();
+    final existingDek = rotateExistingDek ? null : await keyManager.readBackupDek();
+    final candidateDek = existingDek ?? LocalKeyManager.generateRandomBytes(32);
+
     final recoveryCode = EnvelopeBackupCrypto.generateRecoveryCode();
     final payload = await BackupPayloadService(db).exportLogicalPayload();
     final logicalHash = EnvelopeBackupCrypto.computeDeterministicLogicalHash(payload);
 
     final encryptedBytes = await EnvelopeBackupCrypto.encryptEnvelope(
       logicalPayload: payload,
-      dek: dek,
+      dek: candidateDek,
       backupPassword: backupPassword,
       recoveryCode: recoveryCode,
     );
 
-    // Guardar bloques envueltos A y B (ya cifrados con Argon2id) para respaldos nocturnos silenciosos
     final header = EnvelopeBackupCrypto.extractHeader(encryptedBytes);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefEnvelopeHeaderKey, jsonEncode(header));
+    await keyManager.saveBackupDekAndHeader(dek: candidateDek, header: header);
 
     var uploaded = false;
     final token = await _acquireSilentAccessToken();
@@ -178,11 +181,11 @@ class GoogleDriveBackupService {
   }
 
   /// Ejecuta un respaldo silencioso (nocturno vía WorkManager o tras evento crítico).
+  /// Solo cifra si la DEK y el encabezado A/B existen y coinciden en huella SHA-256.
   /// Omite la subida si el hash lógico determinístico no cambió.
   Future<bool> runSilentBackgroundBackup({bool forceUpload = false}) async {
-    final prefs = await SharedPreferences.getInstance();
-    final rawHeader = prefs.getString(_prefEnvelopeHeaderKey);
-    if (rawHeader == null || rawHeader.isEmpty) return false;
+    final material = await keyManager.readVerifiedBackupMaterial();
+    if (material == null) return false;
 
     final token = await _acquireSilentAccessToken();
     if (token == null) return false;
@@ -201,11 +204,10 @@ class GoogleDriveBackupService {
       return true; // Sin cambios nuevos; omitimos subida redundante
     }
 
-    final header = jsonDecode(rawHeader) as Map<String, dynamic>;
-    final dek = await keyManager.getOrCreateBackupDek();
+    final header = material.header;
     final encrypted = await EnvelopeBackupCrypto.encryptSilentWithExistingWrappers(
       logicalPayload: payload,
-      dek: dek,
+      dek: material.dek,
       existingWrappedBlockA:
           Map<String, dynamic>.from(header['wrapped_dek_password'] as Map),
       existingWrappedBlockB:
@@ -226,37 +228,44 @@ class GoogleDriveBackupService {
     return true;
   }
 
-  /// Lista las copias `.luabackup` almacenadas en `appDataFolder` (hasta 5).
+  /// Lista únicamente las copias `.luabackup` válidas almacenadas en `appDataFolder`.
   Future<List<DriveBackupFileMeta>> listCloudBackups() async {
     final token = await _acquireSilentAccessToken();
     if (token == null) return const [];
 
-    final resp = await _dio.get<Map<String, dynamic>>(
-      'https://www.googleapis.com/drive/v3/files',
-      queryParameters: const {
-        'spaces': 'appDataFolder',
-        'fields': 'files(id,name,modifiedTime,size)',
-        'orderBy': 'modifiedTime desc',
-        'pageSize': 20,
-      },
-      options: Options(headers: {'Authorization': 'Bearer $token'}),
-    );
+    try {
+      final resp = await _dio.get<Map<String, dynamic>>(
+        'https://www.googleapis.com/drive/v3/files',
+        queryParameters: const {
+          'spaces': 'appDataFolder',
+          'fields': 'files(id,name,modifiedTime,size)',
+          'orderBy': 'modifiedTime desc',
+          'pageSize': 20,
+        },
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
 
-    final files = (resp.data?['files'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(
-          (f) => DriveBackupFileMeta(
-            id: f['id'] as String? ?? '',
-            name: f['name'] as String? ?? '',
-            modifiedTime: f['modifiedTime'] as String? ?? '',
-            sizeBytes: int.tryParse(f['size']?.toString() ?? '0') ?? 0,
-          ),
-        )
-        .toList();
-    return files;
+      final files = (resp.data?['files'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(
+            (f) => DriveBackupFileMeta(
+              id: f['id'] as String? ?? '',
+              name: f['name'] as String? ?? '',
+              modifiedTime: f['modifiedTime'] as String? ?? '',
+              sizeBytes: int.tryParse(f['size']?.toString() ?? '0') ?? 0,
+            ),
+          )
+          .where((f) => f.id.isNotEmpty && f.name.toLowerCase().endsWith('.luabackup'))
+          .toList();
+      return files;
+    } on DioException {
+      throw Exception('No se pudo consultar tus copias en Google Drive. Verifica tu conexión.');
+    }
   }
 
-  /// Descarga la copia más reciente desde Google Drive `appDataFolder` y la restaura.
+  /// Descarga la copia más reciente válida desde Google Drive `appDataFolder` y la restaura.
+  /// Si el archivo más reciente está corrupto/dañado, intenta con la siguiente copia disponible
+  /// (nunca hace fallback si la contraseña/código de recuperación es incorrecto).
   Future<void> restoreLatestFromDrive({
     required String secret,
     required bool useRecoveryCode,
@@ -270,32 +279,55 @@ class GoogleDriveBackupService {
       throw Exception('No se encontraron copias de respaldo en tu Google Drive.');
     }
 
-    final latest = files.first;
-    final resp = await _dio.get<List<int>>(
-      'https://www.googleapis.com/drive/v3/files/${latest.id}',
-      queryParameters: const {'alt': 'media'},
-      options: Options(
-        headers: {'Authorization': 'Bearer $token'},
-        responseType: ResponseType.bytes,
-      ),
-    );
-    final bytes = Uint8List.fromList(resp.data ?? const []);
-    final decrypted = useRecoveryCode
-        ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
-            encryptedBytes: bytes,
-            recoveryCode: secret,
-          )
-        : await EnvelopeBackupCrypto.decryptWithPassword(
-            encryptedBytes: bytes,
-            backupPassword: secret,
-          );
+    Object? lastCorruptionError;
+    for (final candidate in files.take(maxRollingCopies)) {
+      Uint8List bytes;
+      try {
+        final resp = await _dio.get<List<int>>(
+          'https://www.googleapis.com/drive/v3/files/${candidate.id}',
+          queryParameters: const {'alt': 'media'},
+          options: Options(
+            headers: {'Authorization': 'Bearer $token'},
+            responseType: ResponseType.bytes,
+          ),
+        );
+        bytes = Uint8List.fromList(resp.data ?? const []);
+      } on DioException {
+        throw Exception('No se pudo descargar el respaldo desde Google Drive.');
+      }
 
-    await BackupPayloadService(db).importLogicalPayload(decrypted.payload);
-    await keyManager.saveBackupDek(decrypted.dek);
+      if (bytes.isEmpty) {
+        lastCorruptionError = BackupDecryptionException('El archivo de respaldo está vacío.');
+        continue;
+      }
 
-    final header = EnvelopeBackupCrypto.extractHeader(bytes);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefEnvelopeHeaderKey, jsonEncode(header));
+      try {
+        final decrypted = useRecoveryCode
+            ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
+                encryptedBytes: bytes,
+                recoveryCode: secret,
+              )
+            : await EnvelopeBackupCrypto.decryptWithPassword(
+                encryptedBytes: bytes,
+                backupPassword: secret,
+              );
+
+        await BackupPayloadService(db).importLogicalPayload(decrypted.payload);
+        final header = EnvelopeBackupCrypto.extractHeader(bytes);
+        await keyManager.saveBackupDekAndHeader(dek: decrypted.dek, header: header);
+        return;
+      } on BackupDecryptionException catch (e) {
+        if (e.message.contains('incorrecto')) {
+          rethrow;
+        }
+        lastCorruptionError = e;
+      }
+    }
+
+    if (lastCorruptionError != null) {
+      throw lastCorruptionError;
+    }
+    throw Exception('No fue posible restaurar ninguna copia de respaldo.');
   }
 
   Future<String?> _acquireSilentAccessToken() async {
@@ -332,9 +364,9 @@ class GoogleDriveBackupService {
       ..add(encryptedBytes)
       ..add(utf8.encode('\r\n--$boundary--\r\n'));
 
-    await _dio.post<Map<String, dynamic>>(
+    final uploadResp = await _dio.post<Map<String, dynamic>>(
       'https://www.googleapis.com/upload/drive/v3/files',
-      queryParameters: const {'uploadType': 'multipart'},
+      queryParameters: const {'uploadType': 'multipart', 'fields': 'id,name,size'},
       data: bodyBuilder.toBytes(),
       options: Options(
         headers: {
@@ -344,10 +376,16 @@ class GoogleDriveBackupService {
       ),
     );
 
-    // Rotación estricta: conservar únicamente las últimas 5 copias completas
+    final uploadedId = uploadResp.data?['id'] as String?;
+    if (uploadResp.statusCode != 200 || uploadedId == null || uploadedId.isEmpty) {
+      throw Exception('Google Drive no confirmó la creación del respaldo.');
+    }
+
+    // Rotación estricta solo tras confirmar la subida: conservar últimas 5 copias completas
     final files = await listCloudBackups();
     if (files.length > maxRollingCopies) {
       for (final old in files.sublist(maxRollingCopies)) {
+        if (old.id == uploadedId) continue;
         await _dio.delete<void>(
           'https://www.googleapis.com/drive/v3/files/${old.id}',
           options: Options(headers: {'Authorization': 'Bearer $accessToken'}),
