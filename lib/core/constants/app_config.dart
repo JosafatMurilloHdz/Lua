@@ -7,7 +7,7 @@ class AppConfig {
   /// Puede sobreescribirse en compilación con `--dart-define=GITHUB_REPO=usuario/repo`.
   static const String githubRepo = String.fromEnvironment(
     'GITHUB_REPO',
-    defaultValue: 'JosafatMurilloHdz/Lua',
+    defaultValue: 'JosafatMurilloHdz/Lua-releases',
   );
 
   /// Client ID de OAuth 2.0 (Google Cloud Console) para respaldo en Drive appDataFolder.
