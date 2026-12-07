@@ -133,14 +133,29 @@ void main() {
 
     test('8. Retraso nunca inicia el periodo automáticamente: muestra Día X de retraso', () {
       final periods = buildPeriods(['2026-01-01', '2026-01-29']);
-      // Se esperaba el 2026-02-26; hoy es 2026-02-28 (Día 3 de retraso)
+      // Se esperaba el 2026-02-26: ese día es previsto (no retraso); el 2026-02-28 es Día 2 de retraso
+      final expectedDay = engine.analyze(
+        CycleEngineInput(todayIso: '2026-02-26', periods: periods),
+      );
+      expect(expectedDay.todayStatus.kind, CycleDayKind.estimatedPeriod);
+      expect(expectedDay.todayStatus.delayDays, 0);
+
       final summary = engine.analyze(
         CycleEngineInput(todayIso: '2026-02-28', periods: periods),
       );
       expect(summary.todayStatus.kind, CycleDayKind.delay);
-      expect(summary.todayStatus.delayDays, 3);
-      expect(summary.todayStatus.primaryTitle, 'Día 3 de retraso');
+      expect(summary.todayStatus.delayDays, 2);
+      expect(summary.todayStatus.primaryTitle, 'Día 2 de retraso');
+      expect(summary.daysUntilNextPeriod, isNull);
       expect(summary.delayGuidanceMessage, contains('1 a 4 días'));
+
+      // En el calendario, el día anterior (2026-02-27) también figura como Día 1 de retraso
+      final day1Calendar = engine.evaluateDateForInput(
+        CycleEngineInput(todayIso: '2026-02-28', periods: periods),
+        '2026-02-27',
+      );
+      expect(day1Calendar.kind, CycleDayKind.delay);
+      expect(day1Calendar.delayDays, 1);
     });
 
     test('9. Retraso >= 5 días con relación sin protección en ventana fértil sugiere prueba casera', () {
@@ -439,7 +454,8 @@ void main() {
       expect(summary.todayStatus.protectionNote, contains('Protección limitada'));
     });
 
-    test('23. Modo embarazo calcula semana en vivo desde FUM y pérdida archivada detiene tarjetas', () {
+    test('23. Modo embarazo calcula semanas cumplidas desde FUM y pérdida archivada detiene tarjetas', () {
+      // 2026-01-01 -> 2026-04-12 = 101 días = 14 semanas y 3 días
       final pregnant = engine.analyze(
         CycleEngineInput(
           todayIso: '2026-04-12',
@@ -449,7 +465,33 @@ void main() {
         ),
       );
       expect(pregnant.todayStatus.kind, CycleDayKind.pregnancy);
-      expect(pregnant.todayStatus.pregnancyWeek, 15);
+      expect(pregnant.todayStatus.pregnancyWeek, 14);
+      expect(pregnant.todayStatus.pregnancyDayRemainder, 3);
+      expect(pregnant.todayStatus.subtitle, '14 semanas y 3 días de gestación');
+
+      // 10 días de gestación = 1 semana y 3 días (no 2 semanas)
+      final early = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-01-11',
+          periods: const [],
+          goalMode: UserGoalMode.embarazo,
+          pregnancy: const PregnancyInput(lmpDateIso: '2026-01-01', stage: 'gestacion'),
+        ),
+      );
+      expect(early.todayStatus.pregnancyWeek, 1);
+      expect(early.todayStatus.subtitle, '1 semana y 3 días de gestación');
+
+      // Tope máximo 294 días = 42 semanas y 0 días (nunca Semana 43) con aviso postérmino
+      final postTerm = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-10-25', // > 294 días desde 2026-01-01
+          periods: const [],
+          goalMode: UserGoalMode.embarazo,
+          pregnancy: const PregnancyInput(lmpDateIso: '2026-01-01', stage: 'gestacion'),
+        ),
+      );
+      expect(postTerm.todayStatus.pregnancyWeek, 42);
+      expect(postTerm.todayStatus.subtitle, contains('postérmino'));
 
       // Pérdida gestacional archivada nunca muestra semana de gestación
       final archivedLoss = engine.analyze(
@@ -590,6 +632,56 @@ void main() {
       );
       expect(summary.todayStatus.kind, isNot(CycleDayKind.confirmedPeriod));
       expect(summary.estimatedCycleLength, 28);
+    });
+
+    test('33. Periodo antiguo sin fecha de fin nunca pisa ciclos posteriores ni bloquea retrasos', () {
+      final periods = const [
+        ConfirmedPeriodRecord(id: 1, startDateIso: '2026-01-01', endDateIso: null),
+        ConfirmedPeriodRecord(id: 2, startDateIso: '2026-01-29', endDateIso: '2026-02-02'),
+      ];
+      final midCycle = engine.analyze(
+        CycleEngineInput(todayIso: '2026-02-11', periods: periods),
+      );
+      expect(midCycle.todayStatus.kind, CycleDayKind.estimatedOvulation);
+
+      final delayed = engine.analyze(
+        CycleEngineInput(todayIso: '2026-02-28', periods: periods),
+      );
+      expect(delayed.todayStatus.kind, CycleDayKind.delay);
+      expect(delayed.todayStatus.delayDays, 2);
+    });
+
+    test('34. Periodo más reciente olvidado sin cerrar no impide detectar retraso al mes siguiente', () {
+      final summary = engine.analyze(
+        const CycleEngineInput(
+          todayIso: '2026-03-02', // 32 días después del inicio (4 días tras esperado 2026-02-26)
+          periods: [
+            ConfirmedPeriodRecord(id: 1, startDateIso: '2026-01-01', endDateIso: '2026-01-05'),
+            ConfirmedPeriodRecord(id: 2, startDateIso: '2026-01-29', endDateIso: null),
+          ],
+        ),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.delay);
+      expect(summary.todayStatus.delayDays, 4);
+    });
+
+    test('35. BBT exige 3 mañanas consecutivas reales y no dispara con lecturas dispersas', () {
+      final periods = buildPeriods(['2026-03-01']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-22',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-03-10', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-11', basalTempC: 36.25),
+            BiologicalSignalRecord(dateIso: '2026-03-12', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-15', basalTempC: 36.55),
+            BiologicalSignalRecord(dateIso: '2026-03-18', basalTempC: 36.60),
+            BiologicalSignalRecord(dateIso: '2026-03-21', basalTempC: 36.58),
+          ],
+        ),
+      );
+      expect(summary.ovulationLikelyConfirmedByBbt, isFalse);
     });
   });
 }

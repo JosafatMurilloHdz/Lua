@@ -61,7 +61,7 @@ class CycleRingPainter extends CustomPainter {
     canvas.drawCircle(center, radius, trackPaint);
 
     // 3. Cuentas/segmentos alrededor de la circunferencia
-    final count = totalDays.clamp(20, 42);
+    final count = totalDays.clamp(20, 45);
     for (var day = 1; day <= count; day++) {
       final angle = -pi / 2 + ((day - 1) / count) * 2 * pi;
       final pt = Offset(

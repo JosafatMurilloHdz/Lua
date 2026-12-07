@@ -113,11 +113,12 @@ class CycleEngine {
       projectedCycles: projectedCycles,
     );
 
-    // 11. Días hasta el siguiente periodo estimado.
+    // 11. Días hasta el siguiente periodo estimado (nulo durante retraso real).
     int? daysUntilNext;
-    if (!input.goalMode.hidesFertilityAndOvulation ||
-        input.goalMode == UserGoalMode.hormonalConPausa ||
-        input.goalMode == UserGoalMode.irregularSop) {
+    if (todayStatus.kind != CycleDayKind.delay &&
+        (!input.goalMode.hidesFertilityAndOvulation ||
+            input.goalMode == UserGoalMode.hormonalConPausa ||
+            input.goalMode == UserGoalMode.irregularSop)) {
       for (final cycle in projectedCycles) {
         if (!cycle.isConfirmedPeriod) {
           final diff = LocalDateUtil.daysBetween(input.todayIso, cycle.periodStartIso);
@@ -184,18 +185,24 @@ class CycleEngine {
         input.pregnancy!.stage == 'gestacion') {
       final daysGestation =
           LocalDateUtil.daysBetween(input.pregnancy!.lmpDateIso, dateIso).clamp(0, 294);
-      final week = (daysGestation ~/ 7) + 1;
+      final completedWeeks = daysGestation ~/ 7; // 0..42 semanas cumplidas
       final rem = daysGestation % 7;
+      final displayWeek = completedWeeks == 0 ? 1 : completedWeeks;
+      final weeksLabel = completedWeeks == 1 ? 'semana' : 'semanas';
+      final daysLabel = rem == 1 ? 'día' : 'días';
+      final baseSubtitle = '$completedWeeks $weeksLabel y $rem $daysLabel de gestación';
       return DayCycleStatus(
         dateIso: dateIso,
         kind: CycleDayKind.pregnancy,
         cycleDayNumber: daysGestation + 1,
-        primaryTitle: 'Semana $week de embarazo',
-        subtitle: '$week semanas y $rem días de gestación',
+        primaryTitle: 'Semana $displayWeek de embarazo',
+        subtitle: completedWeeks > 40
+            ? '$baseSubtitle · Embarazo postérmino: mantén control obstétrico cercano.'
+            : baseSubtitle,
         probabilityLabel: PregnancyProbabilityLabel.oculta,
         probabilityContext: 'Seguimiento activo de embarazo.',
         isQuietNoPendingDay: false,
-        pregnancyWeek: week,
+        pregnancyWeek: completedWeeks,
         pregnancyDayRemainder: rem,
       );
     }
@@ -222,11 +229,32 @@ class CycleEngine {
     }
 
     // C. Periodo confirmado por la usuaria (siempre prevalece sobre cualquier estimación)
-    for (final p in sortedPeriods) {
-      final effectiveEnd = p.endDateIso ??
-          (LocalDateUtil.compare(dateIso, input.todayIso) <= 0
+    final maxOpenDays = min(14, max(estimatedPeriodLength + 4, 10));
+    for (var i = 0; i < sortedPeriods.length; i++) {
+      final p = sortedPeriods[i];
+      final isLatest = i == sortedPeriods.length - 1;
+      final String effectiveEnd;
+      if (p.endDateIso != null) {
+        effectiveEnd = p.endDateIso!;
+      } else if (!isLatest) {
+        // Un periodo antiguo sin fecha de cierre nunca debe extenderse hasta hoy ni pisar ciclos posteriores
+        final fallbackEnd = LocalDateUtil.addDays(p.startDateIso, estimatedPeriodLength - 1);
+        final dayBeforeNext = LocalDateUtil.addDays(sortedPeriods[i + 1].startDateIso, -1);
+        effectiveEnd = LocalDateUtil.compare(fallbackEnd, dayBeforeNext) <= 0
+            ? fallbackEnd
+            : dayBeforeNext;
+      } else {
+        // Último periodo aún abierto: acotado a un tope clínico razonable para no bloquear retrasos
+        final maxOpenEnd = LocalDateUtil.addDays(p.startDateIso, maxOpenDays - 1);
+        if (LocalDateUtil.compare(dateIso, input.todayIso) <= 0) {
+          effectiveEnd = LocalDateUtil.compare(input.todayIso, maxOpenEnd) <= 0
               ? input.todayIso
-              : LocalDateUtil.addDays(p.startDateIso, estimatedPeriodLength - 1));
+              : maxOpenEnd;
+        } else {
+          effectiveEnd = LocalDateUtil.addDays(p.startDateIso, estimatedPeriodLength - 1);
+        }
+      }
+
       if (LocalDateUtil.isBetweenInclusive(dateIso, p.startDateIso, effectiveEnd)) {
         final periodDay = LocalDateUtil.daysBetween(p.startDateIso, dateIso) + 1;
         final prob = _probabilityForMenstrualDay(
@@ -297,12 +325,28 @@ class CycleEngine {
       );
     }
 
-    // G. Retraso real (NUNCA inicia el periodo automáticamente al llegar la fecha esperada)
+    // G. Día previsto de inicio y retraso real (NUNCA inicia el periodo automáticamente)
     final latestStart = sortedPeriods.last.startDateIso;
     final expectedNextStart = LocalDateUtil.addDays(latestStart, estimatedCycleLength);
-    if (LocalDateUtil.compare(dateIso, input.todayIso) == 0 &&
-        LocalDateUtil.compare(input.todayIso, expectedNextStart) >= 0) {
-      final delayDays = LocalDateUtil.daysBetween(expectedNextStart, input.todayIso) + 1;
+    if (LocalDateUtil.compare(dateIso, input.todayIso) <= 0 &&
+        LocalDateUtil.compare(dateIso, expectedNextStart) == 0) {
+      final cycleDay = LocalDateUtil.daysBetween(latestStart, dateIso) + 1;
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: CycleDayKind.estimatedPeriod,
+        cycleDayNumber: cycleDay,
+        primaryTitle: 'Periodo previsto hoy',
+        subtitle: 'Fecha estimada de inicio. Confírmalo cuando inicie el flujo.',
+        probabilityLabel: PregnancyProbabilityLabel.muyBaja,
+        probabilityContext:
+            'Fuera de ventana estimada; sin confirmación biológica de ovulación no equivale a un día seguro.',
+        isQuietNoPendingDay: false,
+        protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+      );
+    }
+    if (LocalDateUtil.compare(dateIso, input.todayIso) <= 0 &&
+        LocalDateUtil.compare(dateIso, expectedNextStart) > 0) {
+      final delayDays = LocalDateUtil.daysBetween(expectedNextStart, dateIso);
       final cycleDay = LocalDateUtil.daysBetween(latestStart, dateIso) + 1;
       return DayCycleStatus(
         dateIso: dateIso,
@@ -503,7 +547,10 @@ class CycleEngine {
   List<int> _filterStatisticalOutliers(List<int> lengths) {
     if (lengths.length < 4) return lengths;
     final sorted = [...lengths]..sort();
-    final median = sorted[sorted.length ~/ 2].toDouble();
+    final mid = sorted.length ~/ 2;
+    final median = sorted.length.isOdd
+        ? sorted[mid].toDouble()
+        : (sorted[mid - 1] + sorted[mid]) / 2.0;
 
     final outlierIndices = <int>[];
     for (var i = 0; i < lengths.length; i++) {
@@ -644,6 +691,12 @@ class CycleEngine {
     if (temps.length < 6) return false;
 
     for (var i = 3; i <= temps.length - 3; i++) {
+      // Exigir 3 mañanas consecutivas reales (sin huecos de varios días entre lecturas)
+      final consecutive1 = LocalDateUtil.daysBetween(temps[i].dateIso, temps[i + 1].dateIso) == 1;
+      final consecutive2 =
+          LocalDateUtil.daysBetween(temps[i + 1].dateIso, temps[i + 2].dateIso) == 1;
+      if (!consecutive1 || !consecutive2) continue;
+
       final baselineSlice = temps.sublist(max(0, i - 6), i);
       final baseline =
           baselineSlice.fold<double>(0.0, (acc, s) => acc + s.basalTempC!) /

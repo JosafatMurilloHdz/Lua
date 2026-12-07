@@ -166,6 +166,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
           ],
         ),
       );
+      if (!mounted) return;
       if (choice == 'spotting') {
         setState(() {
           _isSpotting = true;

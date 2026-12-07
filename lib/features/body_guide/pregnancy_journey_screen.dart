@@ -26,6 +26,8 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
   late final TabController _tabController;
   PregnancyKnowledgeData? _pregnancyData;
   BodyStagesKnowledgeData? _stagesData;
+  bool _loadError = false;
+  int? _currentGestationWeek;
 
   int _beforeStageIdx = 0; // 0..3
   int _selectedWeek = 12; // 1..40
@@ -42,17 +44,26 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
   }
 
   Future<void> _loadOfflineData() async {
-    final preg = await KnowledgeBaseRepository.loadPregnancyWeeks();
-    final stages = await KnowledgeBaseRepository.loadBodyStages();
-    final analysis = ref.read(cycleAnalysisProvider);
-    if (!mounted) return;
-    setState(() {
-      _pregnancyData = preg;
-      _stagesData = stages;
-      if (analysis.todayStatus.pregnancyWeek != null) {
-        _selectedWeek = analysis.todayStatus.pregnancyWeek!.clamp(1, 40);
-      }
-    });
+    if (mounted && _loadError) {
+      setState(() => _loadError = false);
+    }
+    try {
+      final preg = await KnowledgeBaseRepository.loadPregnancyWeeks();
+      final stages = await KnowledgeBaseRepository.loadBodyStages();
+      final analysis = ref.read(cycleAnalysisProvider);
+      if (!mounted) return;
+      setState(() {
+        _pregnancyData = preg;
+        _stagesData = stages;
+        _currentGestationWeek = analysis.todayStatus.pregnancyWeek;
+        if (_currentGestationWeek != null) {
+          _selectedWeek = _currentGestationWeek!.clamp(1, 40);
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadError = true);
+    }
   }
 
   @override
@@ -78,16 +89,39 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
           ],
         ),
       ),
-      body: _pregnancyData == null || _stagesData == null
-          ? const Center(child: CircularProgressIndicator())
-          : TabBarView(
-              controller: _tabController,
-              children: [
-                _buildBeforeTab(theme),
-                _buildDuringTab(theme, activePregnancy),
-                _buildPostpartumTab(theme),
-              ],
-            ),
+      body: _loadError
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline_rounded, size: 48),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'No se pudo cargar la guía educativa local.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _loadOfflineData,
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text('Reintentar'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : _pregnancyData == null || _stagesData == null
+              ? const Center(child: CircularProgressIndicator())
+              : TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildBeforeTab(theme),
+                    _buildDuringTab(theme, activePregnancy),
+                    _buildPostpartumTab(theme),
+                  ],
+                ),
     );
   }
 
@@ -178,6 +212,20 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
       children: [
+        if (_currentGestationWeek != null && _currentGestationWeek! > 40) ...[
+          Card(
+            color: LuaColors.menstrual.background,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                'Tu seguimiento marca semana $_currentGestationWeek (embarazo postérmino). '
+                'La guía interactiva cubre hasta la semana 40; mantén control obstétrico cercano.',
+                style: theme.textTheme.bodyMedium?.copyWith(color: LuaColors.inkPrimary),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Card(
           color: LuaColors.pregnancyPostpartum.background,
           child: Padding(

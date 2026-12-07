@@ -34,6 +34,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   bool _unsureCycleLength = false;
   UserGoalMode _goalMode = UserGoalMode.ciclo;
   String _contraceptiveMethod = 'pastilla_combinada';
+  int _packCurrentDay = 1; // Día actual del blíster/paquete (1..28)
   String _pregnancyLmpIso = LocalDateUtil.addDays(LocalDateUtil.todayIso(), -42);
 
   Future<void> _pickPeriodDate() async {
@@ -47,12 +48,26 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     );
     if (picked == null) return;
     final iso = LocalDateUtil.toIso(picked);
-    if (!_selectedPeriodStarts.contains(iso)) {
-      setState(() {
-        _selectedPeriodStarts.add(iso);
-        _selectedPeriodStarts.sort();
-      });
+    if (_selectedPeriodStarts.contains(iso)) return;
+    final overlaps = _selectedPeriodStarts.any(
+      (existing) => LocalDateUtil.daysBetween(existing, iso).abs() < _periodDuration,
+    );
+    if (overlaps) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Elige una fecha separada al menos $_periodDuration días de otro periodo ya agregado.',
+            ),
+          ),
+        );
+      }
+      return;
     }
+    setState(() {
+      _selectedPeriodStarts.add(iso);
+      _selectedPeriodStarts.sort();
+    });
   }
 
   Future<void> _finishOnboarding() async {
@@ -83,15 +98,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
 
     if (_goalMode.inheritsContraceptiveProtection) {
+      final packStartIso = _goalMode == UserGoalMode.hormonalConPausa
+          ? LocalDateUtil.addDays(LocalDateUtil.todayIso(), -(_packCurrentDay - 1))
+          : LocalDateUtil.todayIso();
       await db.into(db.configuracionAnticonceptivo).insert(
             ConfiguracionAnticonceptivoCompanion.insert(
               metodo: _goalMode == UserGoalMode.diuCobre
                   ? 'diu_cobre'
                   : _contraceptiveMethod,
-              fechaInicio: LocalDateUtil.todayIso(),
+              fechaInicio: packStartIso,
               diasActivos: Value(_goalMode == UserGoalMode.hormonalConPausa ? 21 : 28),
               diasPausa: Value(_goalMode == UserGoalMode.hormonalConPausa ? 7 : 0),
-              ventanaOlvidoHoras: Value(_contraceptiveMethod == 'minipildora' ? 3 : 12),
+              ventanaOlvidoHoras: Value(_contraceptiveMethod == 'minipildora' ? 3 : 24),
             ),
           );
     }
@@ -391,10 +409,45 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               'Seguir un embarazo en curso',
               'Acompañamiento semana a semana (1 a 40) y posparto.',
             ),
+            if (_goalMode == UserGoalMode.hormonalConPausa) ...[
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Día actual de tu paquete/blíster: Día $_packCurrentDay de 28',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _packCurrentDay <= 21
+                            ? 'Toma activa (días 1 a 21)'
+                            : 'Semana de pausa (días 22 a 28)',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      Slider(
+                        value: _packCurrentDay.toDouble(),
+                        min: 1,
+                        max: 28,
+                        divisions: 27,
+                        label: 'Día $_packCurrentDay',
+                        onChanged: (v) => setState(() => _packCurrentDay = v.round()),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             if (_goalMode == UserGoalMode.hormonalContinuo) ...[
               const SizedBox(height: 10),
               DropdownButtonFormField<String>(
-                value: _contraceptiveMethod,
+                value: const ['minipildora', 'inyeccion_mensual', 'inyeccion_trimestral']
+                        .contains(_contraceptiveMethod)
+                    ? _contraceptiveMethod
+                    : 'minipildora',
                 decoration: const InputDecoration(labelText: 'Método específico'),
                 items: const [
                   DropdownMenuItem(value: 'minipildora', child: Text('Minipíldora (progestina)')),
@@ -414,7 +467,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   final picked = await showDatePicker(
                     context: context,
                     initialDate: DateTime.now().subtract(const Duration(days: 42)),
-                    firstDate: DateTime.now().subtract(const Duration(days: 280)),
+                    firstDate: DateTime.now().subtract(const Duration(days: 294)),
                     lastDate: DateTime.now(),
                     locale: const Locale('es'),
                   );
@@ -440,7 +493,20 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         value: mode,
         groupValue: _goalMode,
         onChanged: (v) {
-          if (v != null) setState(() => _goalMode = v);
+          if (v != null) {
+            setState(() {
+              _goalMode = v;
+              if (v == UserGoalMode.hormonalContinuo &&
+                  !const ['minipildora', 'inyeccion_mensual', 'inyeccion_trimestral']
+                      .contains(_contraceptiveMethod)) {
+                _contraceptiveMethod = 'minipildora';
+              } else if (v == UserGoalMode.hormonalConPausa) {
+                _contraceptiveMethod = 'pastilla_combinada';
+              } else if (v == UserGoalMode.hormonalLargaDuracion) {
+                _contraceptiveMethod = 'implante';
+              }
+            });
+          }
         },
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
         subtitle: Text(subtitle),

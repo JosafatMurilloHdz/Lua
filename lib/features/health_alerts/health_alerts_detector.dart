@@ -91,11 +91,17 @@ class HealthAlertsDetector {
       );
     }
 
+    // Ventana clínica reciente (~6 ciclos / 180 días) para patrones crónicos
+    final cutoff180 = LocalDateUtil.addDays(todayIso, -180);
+
     // 2. Dolor incapacitante (8-10) + dolor pélvico fuera de la regla o dispareunia -> endometriosis
-    final hasSevereCramps = symptoms.any(
+    final recentSymptoms = symptoms.where(
+      (s) => LocalDateUtil.compare(s.dateIso, cutoff180) >= 0,
+    );
+    final hasSevereCramps = recentSymptoms.any(
       (s) => s.code == 'colicos' && s.intensity >= 8,
     );
-    final hasPelvicOrSexPain = symptoms.any(
+    final hasPelvicOrSexPain = recentSymptoms.any(
       (s) => s.code == 'dolor_fuera_regla' || s.code == 'dispareunia',
     );
     if (hasSevereCramps && hasPelvicOrSexPain) {
@@ -115,12 +121,21 @@ class HealthAlertsDetector {
     }
 
     // 3. Sangrados prolongados repetidos (> 8 días) o coágulos grandes + fatiga -> ferritina/anemia
-    final prolongedCount = sorted.where((p) {
-      if (p.endDateIso == null) return false;
-      return LocalDateUtil.daysBetween(p.startDateIso, p.endDateIso!) + 1 > 8;
+    final recentPeriods = sorted.length > 6 ? sorted.sublist(sorted.length - 6) : sorted;
+    final prolongedCount = recentPeriods.where((p) {
+      if (LocalDateUtil.compare(p.startDateIso, cutoff180) < 0) return false;
+      if (p.endDateIso != null) {
+        return LocalDateUtil.daysBetween(p.startDateIso, p.endDateIso!) + 1 > 8;
+      }
+      // Considerar periodo más reciente aún abierto si ya supera 8 días (hasta 21 días)
+      if (identical(p, sorted.last) && LocalDateUtil.compare(todayIso, p.startDateIso) >= 0) {
+        final openDays = LocalDateUtil.daysBetween(p.startDateIso, todayIso) + 1;
+        return openDays > 8 && openDays <= 21;
+      }
+      return false;
     }).length;
-    final hasLargeClots = symptoms.any((s) => s.code == 'coagulos_grandes');
-    final hasFatigue = symptoms.any((s) => s.code == 'fatiga');
+    final hasLargeClots = recentSymptoms.any((s) => s.code == 'coagulos_grandes');
+    final hasFatigue = recentSymptoms.any((s) => s.code == 'fatiga');
 
     if (prolongedCount >= 2 || (hasLargeClots && hasFatigue)) {
       alerts.add(

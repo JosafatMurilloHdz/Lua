@@ -35,8 +35,9 @@ class HormoneCurvesReferenceCard extends StatelessWidget {
     }
 
     final theme = Theme.of(context);
+    final safeCycleLength = cycleLength.clamp(21, 45);
     final normalizedDay =
-        ((cycleDay.clamp(1, cycleLength) / cycleLength.clamp(21, 45)) * 28.0)
+        ((cycleDay.clamp(1, safeCycleLength) / safeCycleLength) * 28.0)
             .clamp(1.0, 28.0);
 
     return Card(

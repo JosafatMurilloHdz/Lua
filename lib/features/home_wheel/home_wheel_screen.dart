@@ -83,7 +83,8 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
     var angle = atan2(dy, dx) + pi / 2;
     if (angle < 0) angle += 2 * pi;
-    final targetDay = ((angle / (2 * pi)) * totalDays).floor() + 1;
+    final clampedTotal = totalDays.clamp(20, 45);
+    final targetDay = ((angle / (2 * pi)) * clampedTotal).floor() + 1;
     final newOffset = targetDay - currentDayIndex;
     if (newOffset != _ringDayOffset) {
       HapticFeedback.selectionClick();

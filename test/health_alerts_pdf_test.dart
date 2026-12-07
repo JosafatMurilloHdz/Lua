@@ -63,12 +63,20 @@ void main() {
       expect(alerts.any((a) => a.id == 'endometriosis_adenomyosis_awareness'), isTrue);
     });
 
-    test('Detecta sangrados prolongados > 8 días o coágulos grandes + fatiga (ferritina / anemia)', () {
-      final alerts = detector.evaluate(
+    test('Detecta sangrados prolongados > 8 días (sin coágulos) y coágulos + fatiga por separado', () {
+      final onlyProlonged = detector.evaluate(
         periods: const [
           ConfirmedPeriodRecord(id: 1, startDateIso: '2026-01-01', endDateIso: '2026-01-10'),
           ConfirmedPeriodRecord(id: 2, startDateIso: '2026-02-01', endDateIso: '2026-02-11'),
         ],
+        symptoms: const [],
+        fluids: const [],
+        todayIso: '2026-02-20',
+      );
+      expect(onlyProlonged.any((a) => a.id == 'prolonged_bleeding_ferritin'), isTrue);
+
+      final onlyClotsFatigue = detector.evaluate(
+        periods: const [],
         symptoms: const [
           SymptomFactInput(dateIso: '2026-02-03', code: 'coagulos_grandes', category: 'anomalia', intensity: 7),
           SymptomFactInput(dateIso: '2026-02-04', code: 'fatiga', category: 'fisico', intensity: 6),
@@ -76,21 +84,51 @@ void main() {
         fluids: const [],
         todayIso: '2026-02-20',
       );
-      expect(alerts.any((a) => a.id == 'prolonged_bleeding_ferritin'), isTrue);
+      expect(onlyClotsFatigue.any((a) => a.id == 'prolonged_bleeding_ferritin'), isTrue);
     });
 
-    test('Detecta señales agudas recientes o flujo infeccioso inusual', () {
-      final alerts = detector.evaluate(
+    test('Detecta señales agudas recientes y flujo infeccioso por separado', () {
+      final onlyAcute = detector.evaluate(
         periods: const [],
         symptoms: const [
           SymptomFactInput(dateIso: '2026-03-10', code: 'ardor_orinar', category: 'anomalia', intensity: 8),
         ],
+        fluids: const [],
+        todayIso: '2026-03-12',
+      );
+      expect(onlyAcute.any((a) => a.id == 'recent_acute_red_flags'), isTrue);
+
+      final onlyFluid = detector.evaluate(
+        periods: const [],
+        symptoms: const [],
         fluids: const [
           FluidFactInput(dateIso: '2026-03-11', category: 'anomalo', unusualOdor: true),
         ],
         todayIso: '2026-03-12',
       );
-      expect(alerts.any((a) => a.id == 'recent_acute_red_flags'), isTrue);
+      expect(onlyFluid.any((a) => a.id == 'recent_acute_red_flags'), isTrue);
+    });
+
+    test('No dispara alertas por síntomas antiguos fuera de ventana ni por 1 solo ciclo fuera de rango', () {
+      final alerts = detector.evaluate(
+        periods: const [
+          ConfirmedPeriodRecord(id: 1, startDateIso: '2025-12-01', endDateIso: '2025-12-05'),
+          ConfirmedPeriodRecord(id: 2, startDateIso: '2026-01-12', endDateIso: '2026-01-16'), // solo 1 ciclo >35d
+          ConfirmedPeriodRecord(id: 3, startDateIso: '2026-02-09', endDateIso: '2026-02-13'), // 28d
+        ],
+        symptoms: const [
+          SymptomFactInput(dateIso: '2025-01-01', code: 'colicos', category: 'fisico', intensity: 9),
+          SymptomFactInput(dateIso: '2025-01-05', code: 'dispareunia', category: 'anomalia', intensity: 8),
+          SymptomFactInput(dateIso: '2025-01-10', code: 'coagulos_grandes', category: 'anomalia', intensity: 7),
+          SymptomFactInput(dateIso: '2025-01-10', code: 'fatiga', category: 'fisico', intensity: 7),
+          SymptomFactInput(dateIso: '2026-02-01', code: 'fiebre', category: 'anomalia', intensity: 8),
+        ],
+        fluids: const [
+          FluidFactInput(dateIso: '2026-02-01', category: 'anomalo', unusualOdor: true),
+        ],
+        todayIso: '2026-03-12',
+      );
+      expect(alerts, isEmpty);
     });
   });
 

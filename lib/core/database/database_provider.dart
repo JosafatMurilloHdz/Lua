@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +9,42 @@ import '../constants/app_config.dart';
 import '../security/biometric_lock_service.dart';
 import '../security/local_key_manager.dart';
 import 'app_database.dart';
+
+/// Mantiene la fecha local de hoy (`YYYY-MM-DD`) sincronizada automáticamente al cruzar
+/// la medianoche o al reanudar la aplicación desde segundo plano.
+class TodayIsoNotifier extends StateNotifier<String> {
+  TodayIsoNotifier() : super(LocalDateUtil.todayIso()) {
+    _scheduleMidnightTick();
+  }
+
+  Timer? _midnightTimer;
+
+  void refreshNow() {
+    final current = LocalDateUtil.todayIso();
+    if (state != current) {
+      state = current;
+    }
+    _scheduleMidnightTick();
+  }
+
+  void _scheduleMidnightTick() {
+    _midnightTimer?.cancel();
+    final now = DateTime.now();
+    final nextMidnight = DateTime(now.year, now.month, now.day + 1, 0, 0, 2);
+    final delay = nextMidnight.difference(now);
+    _midnightTimer = Timer(delay.isNegative ? const Duration(minutes: 1) : delay, refreshNow);
+  }
+
+  @override
+  void dispose() {
+    _midnightTimer?.cancel();
+    super.dispose();
+  }
+}
+
+final todayIsoProvider = StateNotifierProvider<TodayIsoNotifier, String>((ref) {
+  return TodayIsoNotifier();
+});
 
 /// Proveedor raíz de la base de datos cifrada (inyectado al arrancar en main.dart).
 final appDatabaseProvider = Provider<AppDatabase>((ref) {
@@ -83,6 +121,7 @@ final remindersProvider = StreamProvider<List<RecordatoriosProgramado>>((ref) {
 
 /// Construye el estado de entrada del motor clínico en vivo a partir de hechos persistidos.
 final cycleEngineInputProvider = Provider<CycleEngineInput>((ref) {
+  final todayIso = ref.watch(todayIsoProvider);
   final profile = ref.watch(userProfileProvider).valueOrNull;
   final periods = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
   final dailyLogs = ref.watch(dailyLogsProvider).valueOrNull ?? const [];
@@ -116,7 +155,7 @@ final cycleEngineInputProvider = Provider<CycleEngineInput>((ref) {
   }).toList();
 
   return CycleEngineInput(
-    todayIso: LocalDateUtil.todayIso(),
+    todayIso: todayIso,
     goalMode: UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo'),
     baseCycleLength: profile?.duracionCicloBase ?? 28,
     basePeriodLength: profile?.duracionSangradoBase ?? 5,
