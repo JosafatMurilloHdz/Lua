@@ -4,10 +4,10 @@ class AppConfig {
   static const String applicationId = 'app.luaciclo.android';
 
   /// Repositorio público de GitHub para actualizaciones OTA.
-  /// Puede sobreescribirse en compilación con `--dart-define=GITHUB_REPO=usuario/lua-ciclo`.
+  /// Puede sobreescribirse en compilación con `--dart-define=GITHUB_REPO=usuario/repo`.
   static const String githubRepo = String.fromEnvironment(
     'GITHUB_REPO',
-    defaultValue: 'JosafatMurilloHdz/lua-ciclo',
+    defaultValue: 'JosafatMurilloHdz/Lua',
   );
 
   /// Client ID de OAuth 2.0 (Google Cloud Console) para respaldo en Drive appDataFolder.
