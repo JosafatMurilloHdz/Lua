@@ -1,7 +1,7 @@
 name: lua_ciclo
 description: "Lúa - Seguimiento inteligente del ciclo menstrual, fertilidad, embarazo y bienestar femenino para Android con privacidad local."
 publish_to: 'none'
-version: 2.0.0+4
+version: 1.0.0+5
 
 environment:
   sdk: ^3.10.0

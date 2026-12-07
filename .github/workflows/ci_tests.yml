@@ -15,6 +15,12 @@ jobs:
       - name: Descargar código fuente
         uses: actions/checkout@v4
 
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Configurar Flutter estable
         uses: subosito/flutter-action@v2
         with:
@@ -29,3 +35,6 @@ jobs:
 
       - name: Ejecutar pruebas del motor menstrual, cifrado y módulos
         run: flutter test --reporter expanded
+
+      - name: Verificar compilación Android (debug APK)
+        run: flutter build apk --debug

@@ -5,7 +5,7 @@
 <br />
 <br />
 
-# Lúa (`lua-ciclo`)
+# Lúa (`JosafatMurilloHdz/Lua`)
 
 **Seguimiento inteligente del ciclo menstrual, fertilidad, embarazo y bienestar femenino para Android con privacidad total en tu celular.**
 
@@ -22,7 +22,7 @@
 
 <img src="./assets/logo_lua.png" alt="Logotipo de Lúa" width="130" align="right" />
 
-**Lúa** (repositorio **`lua-ciclo`**) es una aplicación móvil nativa para **Android** diseñada para acompañar a la mujer en el cuidado diario de su ciclo menstrual, su salud reproductiva y cada etapa del embarazo. Su diseño parte de una premisa muy concreta. Toma como referencia la calidez visual, el colorido dinámico y la sencillez que han vuelto tan familiar a la aplicación *Flo*, para que cualquier usuaria habituada a ese entorno la maneje sin esfuerzo desde el primer minuto.
+**Lúa** (paquete `lua_ciclo`, repositorio **`JosafatMurilloHdz/Lua`**) es una aplicación móvil nativa para **Android** diseñada para acompañar a la mujer en el cuidado diario de su ciclo menstrual, su salud reproductiva y cada etapa del embarazo. Su diseño parte de una premisa muy concreta. Toma como referencia la calidez visual, el colorido dinámico y la sencillez que han vuelto tan familiar a la aplicación *Flo*, para que cualquier usuaria habituada a ese entorno la maneje sin esfuerzo desde el primer minuto.
 
 A diferencia de las plataformas comerciales tradicionales, **Lúa** funciona sin publicidad ni ventanas emergentes de suscripción. Tampoco envía información íntima a empresas externas. Todo el historial médico, emocional y reproductivo se guarda cifrado dentro del propio teléfono, opera al cien por ciento sin conexión a internet y se respalda únicamente en **Google Drive** personal o en un archivo cifrado local mediante el selector nativo de Android (SAF).
 
@@ -62,19 +62,21 @@ Para evitar cualquier pérdida de datos ante un cambio o extravío del celular, 
 
 ## Actualizaciones Directas desde GitHub Releases
 
-**Lúa** cuenta con un sistema de distribución continua conectado directamente con la sección **Releases** de este repositorio público (`lua-ciclo`) en GitHub, pensado para que la aplicación instalada en Android se mantenga al día sin abrir navegadores ni descargar archivos `.apk` de forma manual:
+**Lúa** cuenta con un sistema de distribución continua conectado directamente con la sección **Releases** de este repositorio público (`JosafatMurilloHdz/Lua`) en GitHub, pensado para que la aplicación instalada en Android se mantenga al día sin abrir navegadores ni descargar archivos `.apk` de forma manual:
 
-1. Al publicar una nueva etiqueta de versión en el repositorio (por ejemplo `v1.1.0`), un flujo automatizado en **GitHub Actions** ejecuta las pruebas del motor menstrual, compila el binario optimizado `arm64-v8a`, lo firma con el mismo certificado privado de producción (respaldado también en un gestor de contraseñas fuera de GitHub) y publica el paquete junto con su huella `SHA-256` y las notas de versión en **GitHub Releases**.
+1. Al publicar una nueva etiqueta de versión en el repositorio (por ejemplo `v1.0.0`), un flujo automatizado en **GitHub Actions** ejecuta las pruebas del motor menstrual, valida que la etiqueta coincida con `pubspec.yaml`, compila el binario optimizado `arm64-v8a`, lo firma con el mismo certificado privado de producción (respaldado también en un gestor de contraseñas fuera de GitHub) y publica el paquete junto con su huella `SHA-256` y las notas de versión en **GitHub Releases**.
 2. En la primera instalación fuera de Google Play Store, Android mostrará un aviso estándar de **Google Play Protect** y solicitará una única vez el permiso para instalar actualizaciones desde **Lúa**.
-3. En adelante, la aplicación instalada consulta periódicamente la última versión publicada en `lua-ciclo`. Al pulsar **“Actualizar ahora”**, descarga la actualización en segundo plano, comprueba la integridad de la descarga con `SHA-256` e invoca al instalador nativo de Android (`PackageInstaller`), con lo cual actualiza el programa sobre sí mismo, conserva intactos los ciclos, reprograma las alarmas y limpia el APK temporal al volver a abrir la app.
+3. En adelante, la aplicación instalada consulta periódicamente la última versión publicada en `JosafatMurilloHdz/Lua`. Al pulsar **“Actualizar ahora”**, descarga la actualización en segundo plano, comprueba de forma obligatoria la integridad de la descarga con `SHA-256` e invoca al instalador nativo de Android (`PackageInstaller`), con lo cual actualiza el programa sobre sí mismo, conserva intactos los ciclos, reprograma las alarmas y limpia el APK temporal al volver a abrir la app.
 
 ---
 
-## Hoja de Ruta por Versiones
+## Alcance de la Liberación `1.0.0` y Hoja de Ruta
 
-El desarrollo se organiza en cuatro entregas escalonadas para probar la aplicación en un dispositivo real cuanto antes. La **versión `v0.1`** (2 a 3 semanas) establece el cimiento operativo: base cifrada SQLCipher + Drift, registro básico de periodos, calendario mensual, exportación e importación cifrada local vía SAF y el **actualizador OTA desde GitHub Releases** funcionando desde el primer día.
+La liberación inicial **`v1.0.0`** ya integra todas las capacidades implementadas en el repositorio a lo largo de sus hitos de desarrollo:
 
-A continuación, la **versión `v1.0`** (6 a 8 semanas adicionales) completa el núcleo de uso diario: paletas dinámicas accesibles WCAG AA, onboarding rápido desde *Flo*, motor adaptativo completo con modos anticonceptivos y SOP, pantalla “Hoy” con anillo visual, registro diario (`+`), alarmas exactas persistentes tras reinicios y respaldo nocturno cifrado en **Google Drive**. La **versión `v1.x`** (4 a 6 semanas adicionales) suma el widget nativo de Android, la vista anual, el giro háptico del anillo, el catálogo ilustrado de fluidos cervicales, el detector de anomalías, el exportador de informe ginecológico en PDF y el modo de alivio para cólicos. Finalmente, la **versión `v2.0`** (de desarrollo progresivo) completa el módulo interactivo *“¿Qué pasa dentro de tu cuerpo antes, durante y después del embarazo?”* con salida sensible ante pérdida gestacional, la guía alimentaria basada en evidencia, las historias diarias y las animaciones vectoriales en **Rive**.
+* **Núcleo diario y seguridad:** base local cifrada SQLCipher + Drift, desbloqueo biométrico o PIN, `FLAG_SECURE`, teclado incógnito, onboarding rápido, motor clínico adaptativo completo (modos anticonceptivos, SOP y calibración post-hormonal), pantalla “Hoy” con anillo interactivo háptico, registro diario (`+`), alarmas exactas persistentes, respaldo cifrado de sobre (`.luabackup`) en **Google Drive** y **Android SAF**, y actualizador OTA desde GitHub Releases.
+* **Salud, widgets y guía offline:** widgets nativos de Android (`2x2` y `4x1`), vista anual, catálogo ilustrado de 12 fluidos cervicales y sangrados, detector preventivo de anomalías, exportador de informe ginecológico en PDF 100 % offline, guía de alivio para cólicos, historias diarias, curvas hormonales de referencia, nutrición basada en evidencia y el módulo interactivo *“Antes, Durante (semanas 1–40) y Después del embarazo”* con salida sensible ante pérdida gestacional.
+* **Próximas versiones (`v1.x` / `v2.0`):** incorporación de animaciones vectoriales interactivas en **Rive** (actualmente renderizadas con `CustomPainter` y SVG locales) y optimizaciones adicionales de tamaño con R8 tras pruebas en dispositivos físicos.
 
 ---
 

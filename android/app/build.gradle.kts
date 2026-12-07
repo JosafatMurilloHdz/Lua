@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -47,14 +48,27 @@ android {
     buildTypes {
         release {
             val hasReleaseKeystore = !keystoreProperties.getProperty("storeFile").isNullOrBlank()
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = false
             isShrinkResources = false
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val isReleaseBuild = allTasks.any { task ->
+        task.name.contains("Release", ignoreCase = true) &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("bundle") ||
+                task.name.startsWith("package"))
+    }
+    if (isReleaseBuild && keystoreProperties.getProperty("storeFile").isNullOrBlank()) {
+        throw GradleException(
+            "Falta android/key.properties con storeFile para compilar una versión release. " +
+                "No se permite firmar releases con la clave debug para evitar romper las actualizaciones OTA."
+        )
     }
 }
 

@@ -1,4 +1,4 @@
-# Guía de Firma, Despliegue OTA y Google Drive (`lua-ciclo`)
+# Guía de Firma, Despliegue OTA y Google Drive (`JosafatMurilloHdz/Lua`)
 
 Este documento explica los pasos necesarios para generar la llave de firma de Android, configurar los secretos en GitHub Actions y activar las actualizaciones automáticas desde la propia aplicación instalada.
 
@@ -23,15 +23,15 @@ En el repositorio `JosafatMurilloHdz/Lua`, entra a **Settings > Secrets and vari
 2. `LUA_KEYSTORE_PASSWORD`: contraseña del almacén de llaves.
 3. `LUA_KEY_ALIAS`: alias de la llave (por ejemplo `lua-release`).
 4. `LUA_KEY_PASSWORD`: contraseña de la llave privada.
-5. `GOOGLE_OAUTH_CLIENT_ID` (opcional): identificador OAuth 2.0 de Google Cloud para respaldo automático en `appDataFolder`.
+5. `GOOGLE_OAUTH_CLIENT_ID` (opcional): identificador OAuth 2.0 (`serverClientId`) si se requiere intercambio con backend; en Android basta con registrar las credenciales OAuth por paquete `app.luaciclo.android` + `SHA-1`.
 
 ## 3. Publicación automática de una nueva versión (OTA)
 
-Para compilar el paquete `app-arm64-v8a-release.apk`, calcular su huella `SHA-256`, generar `version.json` y publicar la entrega en GitHub Releases, actualiza `version:` en `pubspec.yaml` (subiendo el número tras el `+`) y sube una etiqueta semántica:
+Para compilar el paquete `app-arm64-v8a-release.apk`, calcular su huella `SHA-256`, generar `version.json` y publicar la entrega en GitHub Releases, actualiza `version:` en `pubspec.yaml` (subiendo el número tras el `+`) y sube una etiqueta semántica que coincida con la versión de `pubspec.yaml`:
 
 ```bash
-git tag v2.0.0
-git push origin v2.0.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 El flujo `.github/workflows/release_apk.yml` ejecutará primero las pruebas automáticas y publicará los archivos listos para ser detectados por las instalaciones existentes de Lúa.
