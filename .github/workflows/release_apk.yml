@@ -43,43 +43,13 @@ jobs:
           flutter analyze
           flutter test
 
-      - name: Configurar Keystore de firma desde GitHub Secrets
-        env:
-          LUA_KEYSTORE_BASE64: ${{ secrets.LUA_KEYSTORE_BASE64 }}
-          LUA_KEYSTORE_PASSWORD: ${{ secrets.LUA_KEYSTORE_PASSWORD }}
-          LUA_KEY_ALIAS: ${{ secrets.LUA_KEY_ALIAS }}
-          LUA_KEY_PASSWORD: ${{ secrets.LUA_KEY_PASSWORD }}
-        run: |
-          if [ -z "$LUA_KEYSTORE_BASE64" ]; then
-            echo "ERROR: Falta el secreto LUA_KEYSTORE_BASE64 en GitHub Actions Secrets."
-            exit 1
-          fi
-          echo "$LUA_KEYSTORE_BASE64" | base64 --decode > android/app/lua-release-key.jks
-          cat <<EOF > android/key.properties
-          storePassword=$LUA_KEYSTORE_PASSWORD
-          keyPassword=$LUA_KEY_PASSWORD
-          keyAlias=$LUA_KEY_ALIAS
-          storeFile=lua-release-key.jks
-          EOF
-
-      - name: Compilar APK de producción ofuscado (arm64-v8a)
-        env:
-          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
-        run: |
-          flutter build apk --release \
-            --target-platform android-arm64 \
-            --obfuscate \
-            --split-debug-info=./symbols \
-            --dart-define=GITHUB_REPO=${{ github.repository }} \
-            --dart-define=GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID}
-
       - name: Validar coherencia de versión y etiqueta
         shell: bash
         run: |
           RAW_VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
           VERSION_NAME=$(echo "$RAW_VERSION" | cut -d'+' -f1)
-          VERSION_CODE=$(echo "$RAW_VERSION" | cut -d'+' -f2)
-          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+          VERSION_CODE=$(echo "$RAW_VERSION" | cut -d'+' -f2 -s)
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ] || ! [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
             echo "ERROR: Formato inválido de version en pubspec.yaml: $RAW_VERSION"
             exit 1
           fi
@@ -87,6 +57,40 @@ jobs:
             echo "ERROR: La etiqueta '${GITHUB_REF_NAME}' no coincide con pubspec.yaml ('v${VERSION_NAME}')."
             exit 1
           fi
+
+      - name: Configurar Keystore de firma desde GitHub Secrets
+        env:
+          LUA_KEYSTORE_BASE64: ${{ secrets.LUA_KEYSTORE_BASE64 }}
+          LUA_KEYSTORE_PASSWORD: ${{ secrets.LUA_KEYSTORE_PASSWORD }}
+          LUA_KEY_ALIAS: ${{ secrets.LUA_KEY_ALIAS }}
+          LUA_KEY_PASSWORD: ${{ secrets.LUA_KEY_PASSWORD }}
+        run: |
+          if [ -z "$LUA_KEYSTORE_BASE64" ] || [ -z "$LUA_KEYSTORE_PASSWORD" ] || [ -z "$LUA_KEY_ALIAS" ] || [ -z "$LUA_KEY_PASSWORD" ]; then
+            echo "ERROR: Faltan secretos de firma (LUA_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD) en GitHub Actions Secrets."
+            exit 1
+          fi
+          printf '%s' "$LUA_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/lua-release-key.jks
+          python3 - <<'PY' > android/key.properties
+          import os
+          def esc(val: str) -> str:
+              return val.replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r')
+          print(f"storePassword={esc(os.environ['LUA_KEYSTORE_PASSWORD'])}")
+          print(f"keyPassword={esc(os.environ['LUA_KEY_PASSWORD'])}")
+          print(f"keyAlias={esc(os.environ['LUA_KEY_ALIAS'])}")
+          print("storeFile=lua-release-key.jks")
+          PY
+
+      - name: Compilar APK de producción ofuscado (arm64-v8a)
+        env:
+          REPO_FULL_NAME: ${{ github.repository }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --obfuscate \
+            --split-debug-info=./symbols \
+            --dart-define="GITHUB_REPO=${REPO_FULL_NAME}" \
+            --dart-define="GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID}"
 
       - name: Preparar artefactos, SHA-256 y version.json
         id: metadata
@@ -100,7 +104,7 @@ jobs:
 
           RAW_VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
           VERSION_NAME=$(echo "$RAW_VERSION" | cut -d'+' -f1)
-          VERSION_CODE=$(echo "$RAW_VERSION" | cut -d'+' -f2)
+          VERSION_CODE=$(echo "$RAW_VERSION" | cut -d'+' -f2 -s)
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG_NAME="${GITHUB_REF_NAME}"
           else

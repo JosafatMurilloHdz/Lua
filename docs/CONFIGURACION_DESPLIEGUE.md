@@ -15,6 +15,15 @@ keytool -genkey -v \
 
 Guarda una copia de respaldo del archivo `.jks` y sus contraseñas en un gestor personal fuera de GitHub. Nunca agregues el archivo `.jks` ni `android/key.properties` al repositorio.
 
+Para compilar una versión `--release` localmente, coloca `lua-release-key.jks` dentro de `android/app/` y crea `android/key.properties` con el siguiente formato (excluido de Git):
+
+```properties
+storePassword=TU_CONTRASEÑA_KEYSTORE
+keyPassword=TU_CONTRASEÑA_LLAVE
+keyAlias=lua-release
+storeFile=lua-release-key.jks
+```
+
 ## 2. Configuración de GitHub Actions Secrets
 
 En el repositorio `JosafatMurilloHdz/Lua`, entra a **Settings > Secrets and variables > Actions** y registra los siguientes secretos:

@@ -30,7 +30,7 @@ jobs:
       - name: Instalar dependencias
         run: flutter pub get
 
-      - name: Verificar formato y análisis estático
+      - name: Verificar análisis estático
         run: flutter analyze
 
       - name: Ejecutar pruebas del motor menstrual, cifrado y módulos
