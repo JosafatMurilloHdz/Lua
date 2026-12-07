@@ -38,6 +38,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var pendingSafResult: MethodChannel.Result? = null
     private var pendingSafExportBytes: ByteArray? = null
+    private var pendingNotifPermResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,7 +107,13 @@ class MainActivity : FlutterFragmentActivity() {
                             type = "application/octet-stream"
                             putExtra(Intent.EXTRA_TITLE, suggestedName)
                         }
-                        startActivityForResult(intent, REQ_EXPORT_SAF)
+                        try {
+                            startActivityForResult(intent, REQ_EXPORT_SAF)
+                        } catch (e: Exception) {
+                            pendingSafResult = null
+                            pendingSafExportBytes = null
+                            result.error("SAF_UNAVAILABLE", e.message, null)
+                        }
                     }
                     "importBackup" -> {
                         if (pendingSafResult != null) {
@@ -118,7 +125,12 @@ class MainActivity : FlutterFragmentActivity() {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "*/*"
                         }
-                        startActivityForResult(intent, REQ_IMPORT_SAF)
+                        try {
+                            startActivityForResult(intent, REQ_IMPORT_SAF)
+                        } catch (e: Exception) {
+                            pendingSafResult = null
+                            result.error("SAF_UNAVAILABLE", e.message, null)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -136,16 +148,20 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(canInstall)
                     }
                     "openUnknownSourcesSettings" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                Uri.parse("package:$packageName")
-                            ).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
                             }
-                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SETTINGS_UNAVAILABLE", e.message, null)
                         }
-                        result.success(true)
                     }
                     "installApk" -> {
                         val apkPath = call.argument<String>("apkPath")
@@ -197,14 +213,18 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(canExact)
                     }
                     "openExactAlarmSettings" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                data = Uri.parse("package:$packageName")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                    data = Uri.parse("package:$packageName")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
                             }
-                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SETTINGS_UNAVAILABLE", e.message, null)
                         }
-                        result.success(true)
                     }
                     "requestNotificationPermission" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -212,14 +232,18 @@ class MainActivity : FlutterFragmentActivity() {
                                 this,
                                 Manifest.permission.POST_NOTIFICATIONS
                             ) == PackageManager.PERMISSION_GRANTED
-                            if (!granted) {
+                            if (granted) {
+                                result.success(true)
+                            } else if (pendingNotifPermResult != null) {
+                                result.success(false)
+                            } else {
+                                pendingNotifPermResult = result
                                 ActivityCompat.requestPermissions(
                                     this,
                                     arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                                     REQ_POST_NOTIF
                                 )
                             }
-                            result.success(granted)
                         } else {
                             result.success(true)
                         }
@@ -242,6 +266,21 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIF) {
+            val callback = pendingNotifPermResult
+            pendingNotifPermResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            callback?.success(granted)
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -251,15 +290,25 @@ class MainActivity : FlutterFragmentActivity() {
             pendingSafResult = null
             pendingSafExportBytes = null
             if (resultCode == Activity.RESULT_OK && data?.data != null && bytes != null) {
-                try {
-                    contentResolver.openOutputStream(data.data!!)?.use { out ->
-                        out.write(bytes)
-                        out.flush()
+                val uri = data.data!!
+                Thread {
+                    try {
+                        val stream = contentResolver.openOutputStream(uri)
+                        if (stream == null) {
+                            runOnUiThread {
+                                callback?.error("WRITE_FAILED", "No se pudo abrir el destino para escritura.", null)
+                            }
+                            return@Thread
+                        }
+                        stream.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        }
+                        runOnUiThread { callback?.success(uri.toString()) }
+                    } catch (e: Exception) {
+                        runOnUiThread { callback?.error("WRITE_FAILED", e.message, null) }
                     }
-                    callback?.success(data.data.toString())
-                } catch (e: Exception) {
-                    callback?.error("WRITE_FAILED", e.message, null)
-                }
+                }.start()
             } else {
                 callback?.success(null)
             }
@@ -267,14 +316,44 @@ class MainActivity : FlutterFragmentActivity() {
             val callback = pendingSafResult
             pendingSafResult = null
             if (resultCode == Activity.RESULT_OK && data?.data != null) {
-                try {
-                    val bytes = contentResolver.openInputStream(data.data!!)?.use { input ->
-                        input.readBytes()
+                val uri = data.data!!
+                Thread {
+                    try {
+                        val maxBytes = 15 * 1024 * 1024 // Límite seguro 15 MB para respaldos .luabackup
+                        val stream = contentResolver.openInputStream(uri)
+                        if (stream == null) {
+                            runOnUiThread {
+                                callback?.error("READ_FAILED", "No se pudo abrir el archivo seleccionado.", null)
+                            }
+                            return@Thread
+                        }
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0
+                        stream.use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                total += read
+                                if (total > maxBytes) {
+                                    runOnUiThread {
+                                        callback?.error(
+                                            "FILE_TOO_LARGE",
+                                            "El archivo excede el tamaño máximo permitido para un respaldo de Lúa.",
+                                            null
+                                        )
+                                    }
+                                    return@Thread
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                        }
+                        val resultBytes = out.toByteArray()
+                        runOnUiThread { callback?.success(resultBytes) }
+                    } catch (e: Exception) {
+                        runOnUiThread { callback?.error("READ_FAILED", e.message, null) }
                     }
-                    callback?.success(bytes)
-                } catch (e: Exception) {
-                    callback?.error("READ_FAILED", e.message, null)
-                }
+                }.start()
             } else {
                 callback?.success(null)
             }

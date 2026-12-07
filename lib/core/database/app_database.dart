@@ -101,10 +101,15 @@ class AppDatabase extends _$AppDatabase {
     );
 
     final db = AppDatabase(executor);
-    // Forzar ejecución del setup en el arranque para validar cipher_version de inmediato.
-    await db.customSelect('SELECT 1').get();
-    await db.ensureDefaultProfile();
-    return db;
+    try {
+      // Forzar ejecución del setup en el arranque para validar cipher_version de inmediato.
+      await db.customSelect('SELECT 1').get();
+      await db.ensureDefaultProfile();
+      return db;
+    } catch (_) {
+      await db.close();
+      rethrow;
+    }
   }
 
   /// Constructor para pruebas unitarias en memoria (solo tests en Dart).
@@ -128,13 +133,17 @@ class AppDatabase extends _$AppDatabase {
 
   /// Garantiza que siempre exista una fila base en `perfil_usuaria`.
   Future<PerfilUsuariaData> ensureDefaultProfile() async {
-    final existing = await select(perfilUsuaria).getSingleOrNull();
+    final existing = await (select(perfilUsuaria)
+          ..orderBy([(t) => OrderingTerm.asc(t.id)])
+          ..limit(1))
+        .getSingleOrNull();
     if (existing != null) return existing;
     final id = await into(perfilUsuaria).insert(const PerfilUsuariaCompanion());
     return (select(perfilUsuaria)..where((t) => t.id.equals(id))).getSingle();
   }
 
-  /// Borra todos los datos locales de la usuaria dentro de una sola transacción atómica.
+  /// Borra todos los datos locales de la usuaria dentro de una sola transacción atómica,
+  /// recreando el perfil base antes de cerrar la transacción para que ningún stream quede en 0 filas.
   Future<void> wipeAllUserData() async {
     await transaction(() async {
       await delete(periodosConfirmados).go();
@@ -147,8 +156,8 @@ class AppDatabase extends _$AppDatabase {
       await delete(recordatoriosProgramados).go();
       await delete(estadoRespaldoNube).go();
       await delete(perfilUsuaria).go();
+      await ensureDefaultProfile();
     });
-    await ensureDefaultProfile();
   }
 }
 

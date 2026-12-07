@@ -11,31 +11,44 @@ class BiometricLockService {
   final LocalAuthentication _auth;
 
   static const Duration _maxInternalIntentAge = Duration(seconds: 90);
+  static const Duration _maxFireAndForgetAge = Duration(seconds: 15);
 
   DateTime? _backgroundSince;
   bool _suppressNextResumeLock = false;
   bool _pausedDuringInternalIntent = false;
   DateTime? _internalIntentMarkedAt;
+  Duration _currentIntentMaxAge = _maxInternalIntentAge;
 
   bool get isInternalIntentInProgress {
     if (!_suppressNextResumeLock) return false;
     final markedAt = _internalIntentMarkedAt;
-    if (markedAt != null && DateTime.now().difference(markedAt) > _maxInternalIntentAge) {
+    if (markedAt != null && DateTime.now().difference(markedAt) > _currentIntentMaxAge) {
       _clearInternalIntent();
       return false;
     }
     return true;
   }
 
-  /// Marca que la app va a lanzar un intent interno (SAF, OAuth u OTA) y no debe volver
-  /// a pedir biometría al regresar de inmediato.
+  /// Marca que la app va a lanzar un intent interno bloqueante (SAF, OAuth, Share)
+  /// y no debe volver a pedir biometría al regresar de inmediato.
   void markInternalOsIntentInProgress() {
     _suppressNextResumeLock = true;
     _pausedDuringInternalIntent = false;
     _internalIntentMarkedAt = DateTime.now();
+    _currentIntentMaxAge = _maxInternalIntentAge;
   }
 
-  /// Debe llamarse en `finally` al concluir el intent interno.
+  /// Marca un intent `startActivity` no bloqueante (Ajustes de Android, PackageInstaller)
+  /// cuyo `MethodChannel` responde antes de que Android despache `onPause()`.
+  /// Caduca automáticamente tras 15 s si la Activity nunca llega a pausarse.
+  void markFireAndForgetOsIntent() {
+    _suppressNextResumeLock = true;
+    _pausedDuringInternalIntent = false;
+    _internalIntentMarkedAt = DateTime.now();
+    _currentIntentMaxAge = _maxFireAndForgetAge;
+  }
+
+  /// Debe llamarse en `finally` al concluir un intent interno bloqueante.
   /// Si el intent se canceló o falló sin llegar a pausar la Activity, limpia la bandera
   /// para que el siguiente paso a segundo plano sí active el bloqueo biométrico.
   void finishInternalOsIntent() {
@@ -53,6 +66,8 @@ class BiometricLockService {
   void onAppPaused() {
     if (isInternalIntentInProgress) {
       _pausedDuringInternalIntent = true;
+      // Una vez pausada, ampliar ventana para permitir completar la acción externa
+      _currentIntentMaxAge = _maxInternalIntentAge;
       return;
     }
     _backgroundSince = DateTime.now();

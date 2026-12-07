@@ -35,6 +35,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
 
     try {
       final canInstall = await widget.updaterService.canRequestPackageInstalls();
+      if (!mounted) return;
       if (!canInstall) {
         setState(() {
           _downloading = false;
@@ -62,11 +63,11 @@ class _UpdateSheetState extends State<UpdateSheet> {
       setState(() => _statusMessage = 'Integridad SHA-256 confirmada. Abriendo instalador...');
       await widget.updaterService.launchNativeInstaller(apkFile);
       if (mounted) Navigator.of(context).pop();
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _error = 'No se pudo completar la actualización: $e';
+        _error = 'No se pudo completar la actualización. Verifica tu conexión e inténtalo de nuevo.';
       });
     }
   }
@@ -83,68 +84,82 @@ class _UpdateSheetState extends State<UpdateSheet> {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.system_update_alt_rounded, color: theme.colorScheme.primary),
-                const SizedBox(width: 12),
-                Expanded(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.system_update_alt_rounded, color: theme.colorScheme.primary),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '¡Hay una mejora lista para Lúa! (v${widget.release.version})',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: SingleChildScrollView(
                   child: Text(
-                    '¡Hay una mejora lista para Lúa! (v${widget.release.version})',
-                    style: theme.textTheme.titleLarge,
+                    widget.release.changelog,
+                    style: theme.textTheme.bodyLarge,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Text(
-              widget.release.changelog,
-              style: theme.textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Tamaño aproximado: ${widget.release.sizeMb.toStringAsFixed(1)} MB · Conserva todos tus datos cifrados.',
-              style: theme.textTheme.bodyMedium,
-            ),
-            if (_statusMessage != null) ...[
-              const SizedBox(height: 16),
-              Text(_statusMessage!, style: theme.textTheme.labelLarge),
-            ],
-            if (_downloading) ...[
-              const SizedBox(height: 10),
-              LinearProgressIndicator(value: _progress > 0 ? _progress : null),
-              const SizedBox(height: 6),
-              Text('${(_progress * 100).round()} %', style: theme.textTheme.bodyMedium),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
+              ),
+              const SizedBox(height: 8),
               Text(
-                _error!,
-                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+                widget.release.sizeMb > 0
+                    ? 'Tamaño aproximado: ${widget.release.sizeMb.toStringAsFixed(1)} MB · Conserva todos tus datos cifrados.'
+                    : 'Conserva todos tus datos cifrados.',
+                style: theme.textTheme.bodyMedium,
+              ),
+              if (_statusMessage != null) ...[
+                const SizedBox(height: 16),
+                Text(_statusMessage!, style: theme.textTheme.labelLarge),
+              ],
+              if (_downloading) ...[
+                const SizedBox(height: 10),
+                LinearProgressIndicator(value: _progress > 0 ? _progress : null),
+                const SizedBox(height: 6),
+                Text('${(_progress * 100).round()} %', style: theme.textTheme.bodyMedium),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+                ),
+              ],
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _downloading
+                          ? () {
+                              _cancelToken?.cancel();
+                              Navigator.of(context).pop();
+                            }
+                          : () => Navigator.of(context).pop(),
+                      child: Text(_downloading ? 'Cancelar' : 'Más tarde'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _downloading ? null : _startUpdate,
+                      child: const Text('Actualizar ahora'),
+                    ),
+                  ),
+                ],
               ),
             ],
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _downloading ? null : () => Navigator.of(context).pop(),
-                    child: const Text('Más tarde'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: _downloading ? null : _startUpdate,
-                    child: const Text('Actualizar ahora'),
-                  ),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );

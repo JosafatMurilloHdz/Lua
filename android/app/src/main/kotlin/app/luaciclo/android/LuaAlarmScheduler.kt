@@ -96,11 +96,19 @@ object LuaAlarmScheduler {
         }
 
         if (canUseExact) {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMillis,
-                pendingIntent
-            )
+            try {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            } catch (_: SecurityException) {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    pendingIntent
+                )
+            }
         } else {
             // Degradación controlada si la usuaria no concedió permiso de alarmas exactas
             alarmManager.setAndAllowWhileIdle(
@@ -109,6 +117,23 @@ object LuaAlarmScheduler {
                 pendingIntent
             )
         }
+    }
+
+    fun isAlarmActive(context: Context, id: Int): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ALARMS_JSON, "[]") ?: "[]"
+        val arr = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            return false
+        }
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optInt("id", 0) == id) {
+                return obj.optBoolean("active", false)
+            }
+        }
+        return false
     }
 
     fun cancelAllFromJson(context: Context, raw: String) {
@@ -146,7 +171,7 @@ object LuaAlarmScheduler {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        if (target.timeInMillis <= now.timeInMillis + 1000L) {
+        if (target.timeInMillis <= now.timeInMillis + 60_000L) {
             target.add(Calendar.DAY_OF_YEAR, 1)
         }
         return target.timeInMillis

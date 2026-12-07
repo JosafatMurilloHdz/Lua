@@ -139,15 +139,18 @@ class GithubUpdaterService {
     return hasNewer ? candidate : null;
   }
 
-  /// Comparación semántica + versionCode para decidir si hay actualización disponible.
+  /// Comparación por versionCode (prioritario en Android) + semver.
+  /// Si ambos builds son positivos y `remoteBuild <= installedBuild`, siempre devuelve `false`
+  /// para impedir proponer downgrades que Android rechazaría.
   static bool isNewerVersion({
     required String installedVersion,
     required int installedBuild,
     required String remoteVersion,
     required int remoteBuild,
   }) {
-    if (remoteBuild > 0 && installedBuild > 0 && remoteBuild > installedBuild) {
-      return true;
+    if (remoteBuild > 0 && installedBuild > 0) {
+      if (remoteBuild > installedBuild) return true;
+      if (remoteBuild <= installedBuild) return false;
     }
     final instParts = installedVersion
         .replaceFirst(RegExp(r'^v'), '')
@@ -177,6 +180,11 @@ class GithubUpdaterService {
     required void Function(double progress) onProgress,
     CancelToken? cancelToken,
   }) async {
+    final parsedUri = Uri.tryParse(release.apkUrl);
+    if (parsedUri == null || parsedUri.scheme != 'https' || parsedUri.host.isEmpty) {
+      throw Exception('URL de descarga inválida; se requiere HTTPS.');
+    }
+
     final expectedHash = release.sha256.toLowerCase().trim();
     if (!_sha256HexRegex.hasMatch(expectedHash)) {
       throw Exception(
@@ -189,7 +197,8 @@ class GithubUpdaterService {
       await dir.create(recursive: true);
     }
 
-    final targetFile = File(p.join(dir.path, 'lua_${release.version}.apk'));
+    final safeVersion = release.version.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '_');
+    final targetFile = File(p.join(dir.path, 'lua_$safeVersion.apk'));
     if (await targetFile.exists()) {
       await targetFile.delete();
     }
@@ -231,25 +240,17 @@ class GithubUpdaterService {
   }
 
   Future<void> openUnknownSourcesSettings() async {
-    _biometricLockService?.markInternalOsIntentInProgress();
-    try {
-      await _otaChannel.invokeMethod<bool>('openUnknownSourcesSettings');
-    } finally {
-      _biometricLockService?.finishInternalOsIntent();
-    }
+    _biometricLockService?.markFireAndForgetOsIntent();
+    await _otaChannel.invokeMethod<bool>('openUnknownSourcesSettings');
   }
 
   /// Invoca al PackageInstaller nativo de Android mediante FileProvider.
   Future<void> launchNativeInstaller(File apkFile) async {
-    _biometricLockService?.markInternalOsIntentInProgress();
-    try {
-      await _otaChannel.invokeMethod<bool>(
-        'installApk',
-        {'apkPath': apkFile.path},
-      );
-    } finally {
-      _biometricLockService?.finishInternalOsIntent();
-    }
+    _biometricLockService?.markFireAndForgetOsIntent();
+    await _otaChannel.invokeMethod<bool>(
+      'installApk',
+      {'apkPath': apkFile.path},
+    );
   }
 
   Future<Directory> _getOtaCacheDir() async {

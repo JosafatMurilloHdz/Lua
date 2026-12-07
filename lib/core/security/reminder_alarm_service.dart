@@ -32,13 +32,11 @@ class ReminderAlarmService {
   }
 
   Future<void> openExactAlarmSettings() async {
-    _biometricLockService?.markInternalOsIntentInProgress();
+    _biometricLockService?.markFireAndForgetOsIntent();
     try {
       await _channel.invokeMethod<bool>('openExactAlarmSettings');
     } on MissingPluginException {
       // No-op en pruebas unitarias
-    } finally {
-      _biometricLockService?.finishInternalOsIntent();
     }
   }
 

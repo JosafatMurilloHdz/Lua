@@ -62,10 +62,13 @@ final periodDomainServiceProvider = Provider<PeriodDomainService>((ref) {
   return PeriodDomainService(ref.watch(appDatabaseProvider));
 });
 
-/// Stream del perfil actual de la usuaria.
-final userProfileProvider = StreamProvider<PerfilUsuariaData>((ref) {
+/// Stream del perfil actual de la usuaria (tolerante a transiciones de borrado/restauración).
+final userProfileProvider = StreamProvider<PerfilUsuariaData?>((ref) {
   final db = ref.watch(appDatabaseProvider);
-  return db.select(db.perfilUsuaria).watchSingle();
+  return (db.select(db.perfilUsuaria)
+        ..orderBy([(t) => OrderingTerm.asc(t.id)])
+        ..limit(1))
+      .watchSingleOrNull();
 });
 
 final confirmedPeriodsProvider = StreamProvider<List<PeriodosConfirmado>>((ref) {
@@ -220,6 +223,7 @@ class PeriodDomainService {
 
   /// Inicia un nuevo periodo confirmado (cierra automáticamente cualquier periodo abierto anterior
   /// si la nueva fecha está separada por más de 10 días, manejando adelantos sin fricción).
+  /// Nunca permite confirmar periodos en fechas futuras.
   Future<int> startPeriod({
     required String startDateIso,
     String? endDateIso,
@@ -227,6 +231,14 @@ class PeriodDomainService {
     String bleedingType = 'rojo_brillante',
     bool isAtypical = false,
   }) async {
+    final todayIso = LocalDateUtil.todayIso();
+    final safeStart = LocalDateUtil.compare(startDateIso, todayIso) > 0
+        ? todayIso
+        : startDateIso;
+    final safeEnd = endDateIso != null && LocalDateUtil.compare(endDateIso, safeStart) < 0
+        ? safeStart
+        : endDateIso;
+
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     return _db.transaction(() async {
       final existing = await (_db.select(_db.periodosConfirmados)
@@ -234,18 +246,18 @@ class PeriodDomainService {
           .get();
 
       for (final p in existing) {
-        if (p.fechaInicio == startDateIso) {
+        if (p.fechaInicio == safeStart) {
           await (_db.update(_db.periodosConfirmados)
                 ..where((t) => t.idPeriodo.equals(p.idPeriodo)))
               .write(
             PeriodosConfirmadosCompanion(
-              fechaFin: Value(endDateIso ?? p.fechaFin),
+              fechaFin: Value(safeEnd ?? p.fechaFin),
               esCicloAtipico: Value(isAtypical),
               actualizadoEn: Value(nowUtc),
             ),
           );
           await _syncDailyBleedingFact(
-            dateIso: startDateIso,
+            dateIso: safeStart,
             intensity: bleedingIntensity,
             isSpotting: false,
             bleedingType: bleedingType,
@@ -253,34 +265,59 @@ class PeriodDomainService {
           return p.idPeriodo;
         }
 
-        // Si había un periodo anterior abierto sin cerrar, cerrarlo de forma limpia
-        if (p.fechaFin == null && LocalDateUtil.compare(p.fechaInicio, startDateIso) < 0) {
-          final gap = LocalDateUtil.daysBetween(p.fechaInicio, startDateIso);
-          if (gap > 10) {
-            final autoEnd = LocalDateUtil.addDays(p.fechaInicio, 4);
-            await (_db.update(_db.periodosConfirmados)
-                  ..where((t) => t.idPeriodo.equals(p.idPeriodo)))
-                .write(
-              PeriodosConfirmadosCompanion(
-                fechaFin: Value(autoEnd),
-                actualizadoEn: Value(nowUtc),
-              ),
+        // Si había un periodo anterior abierto sin cerrar:
+        if (p.fechaFin == null && LocalDateUtil.compare(p.fechaInicio, safeStart) < 0) {
+          final gap = LocalDateUtil.daysBetween(p.fechaInicio, safeStart);
+          if (gap <= 10) {
+            // Mismo episodio menstrual (<= 10 días): evitar duplicar dos periodos abiertos
+            await _syncDailyBleedingFact(
+              dateIso: safeStart,
+              intensity: bleedingIntensity,
+              isSpotting: false,
+              bleedingType: bleedingType,
             );
+            return p.idPeriodo;
           }
+          final autoEnd = LocalDateUtil.addDays(p.fechaInicio, 4);
+          await (_db.update(_db.periodosConfirmados)
+                ..where((t) => t.idPeriodo.equals(p.idPeriodo)))
+              .write(
+            PeriodosConfirmadosCompanion(
+              fechaFin: Value(autoEnd),
+              actualizadoEn: Value(nowUtc),
+            ),
+          );
+        }
+      }
+
+      // Si se inserta un periodo histórico anterior a otro ya existente sin fechaFin, cerrarlo
+      String? resolvedEnd = safeEnd;
+      final nextLater = existing.cast<PeriodosConfirmado?>().firstWhere(
+            (p) => p != null && LocalDateUtil.compare(p.fechaInicio, safeStart) > 0,
+            orElse: () => null,
+          );
+      if (resolvedEnd == null && nextLater != null) {
+        final defaultEnd = LocalDateUtil.addDays(safeStart, 4);
+        final dayBeforeNext = LocalDateUtil.addDays(nextLater.fechaInicio, -1);
+        resolvedEnd = LocalDateUtil.compare(defaultEnd, dayBeforeNext) <= 0
+            ? defaultEnd
+            : dayBeforeNext;
+        if (LocalDateUtil.compare(resolvedEnd, safeStart) < 0) {
+          resolvedEnd = safeStart;
         }
       }
 
       final newId = await _db.into(_db.periodosConfirmados).insert(
             PeriodosConfirmadosCompanion.insert(
-              fechaInicio: startDateIso,
-              fechaFin: Value(endDateIso),
+              fechaInicio: safeStart,
+              fechaFin: Value(resolvedEnd),
               esCicloAtipico: Value(isAtypical),
               actualizadoEn: nowUtc,
             ),
           );
 
       await _syncDailyBleedingFact(
-        dateIso: startDateIso,
+        dateIso: safeStart,
         intensity: bleedingIntensity,
         isSpotting: false,
         bleedingType: bleedingType,
@@ -289,17 +326,24 @@ class PeriodDomainService {
     });
   }
 
-  /// Cierra un periodo abierto en la fecha indicada.
+  /// Cierra un periodo abierto en la fecha indicada (garantiza `endDateIso >= fechaInicio`).
   Future<void> endPeriod({
     required int periodId,
     required String endDateIso,
   }) async {
+    final existing = await (_db.select(_db.periodosConfirmados)
+          ..where((t) => t.idPeriodo.equals(periodId)))
+        .getSingleOrNull();
+    if (existing == null) return;
+    final safeEnd = LocalDateUtil.compare(endDateIso, existing.fechaInicio) < 0
+        ? existing.fechaInicio
+        : endDateIso;
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await (_db.update(_db.periodosConfirmados)
           ..where((t) => t.idPeriodo.equals(periodId)))
         .write(
       PeriodosConfirmadosCompanion(
-        fechaFin: Value(endDateIso),
+        fechaFin: Value(safeEnd),
         actualizadoEn: Value(nowUtc),
       ),
     );

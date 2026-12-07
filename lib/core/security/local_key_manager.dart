@@ -50,10 +50,12 @@ class LocalKeyManager {
 
   final FlutterSecureStorage _storage;
 
+  static final RegExp _hex64Regex = RegExp(r'^[0-9a-fA-F]{64}$');
+
   /// Lee la llave de la base de datos sin crear ni sobrescribir nada.
   Future<String?> readDatabaseKeyHex() async {
     final existing = await _storage.read(key: _dbKeyStorageName);
-    if (existing != null && existing.length == 64) {
+    if (existing != null && _hex64Regex.hasMatch(existing)) {
       return existing;
     }
     return null;
@@ -87,7 +89,7 @@ class LocalKeyManager {
   /// Lee la DEK actual sin crear una nueva.
   Future<Uint8List?> readBackupDek() async {
     final existing = await _storage.read(key: _backupDekStorageName);
-    if (existing != null && existing.length == 64) {
+    if (existing != null && _hex64Regex.hasMatch(existing)) {
       return hexToBytes(existing);
     }
     return null;

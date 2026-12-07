@@ -339,10 +339,71 @@ void main() {
         isFalse,
       );
     });
+
+    test('BiometricLockService markFireAndForgetOsIntent sobrevive hasta onAppPaused y bloquea tras regreso normal', () {
+      final lock = BiometricLockService();
+      lock.markFireAndForgetOsIntent();
+      expect(lock.isInternalIntentInProgress, isTrue);
+
+      // Llega onAppPaused tras startActivity no bloqueante
+      lock.onAppPaused();
+      // Al regresar de la pantalla de ajustes del sistema, NO debe bloquear
+      expect(
+        lock.shouldLockOnResume(biometricEnabled: true, gracePeriodSeconds: 0),
+        isFalse,
+      );
+
+      // La siguiente salida real a background SÍ bloquea
+      lock.onAppPaused();
+      expect(
+        lock.shouldLockOnResume(biometricEnabled: true, gracePeriodSeconds: 0),
+        isTrue,
+      );
+    });
+
+    test('LocalKeyManager rechaza llaves corruptas que no son hexadecimales válidas', () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'lua_sqlcipher_key_v1': 'Z' * 64,
+        'lua_backup_dek_v1': '!' * 64,
+      });
+      final km = LocalKeyManager();
+      expect(await km.readDatabaseKeyHex(), isNull);
+      expect(await km.readBackupDek(), isNull);
+    });
+
+    test('EnvelopeBackupCrypto lanza BackupDecryptionException ante nonce o MAC de longitud inválida', () async {
+      final dek = LocalKeyManager.generateRandomBytes(32);
+      final recovery = EnvelopeBackupCrypto.generateRecoveryCode();
+      final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
+        logicalPayload: const {
+          'backup_format_version': 1,
+          'app_schema_version': 1,
+          'tables': <String, dynamic>{},
+        },
+        dek: dek,
+        backupPassword: 'PasswordValida1!',
+        recoveryCode: recovery,
+        argon2Params: const Argon2Params.fastForTesting(),
+        runInIsolate: false,
+      );
+      final map = jsonDecode(utf8.decode(encrypted)) as Map<String, dynamic>;
+      final blockA = map['header']['wrapped_dek_password'] as Map<String, dynamic>;
+      blockA['nonce_b64'] = base64Encode([1, 2, 3]); // nonce inválido (< 12 bytes)
+      final tampered = Uint8List.fromList(utf8.encode(jsonEncode(map)));
+
+      await expectLater(
+        EnvelopeBackupCrypto.decryptWithPassword(
+          encryptedBytes: tampered,
+          backupPassword: 'PasswordValida1!',
+          runInIsolate: false,
+        ),
+        throwsA(isA<BackupDecryptionException>()),
+      );
+    });
   });
 
   group('Actualizador OTA GitHub Releases — comparación de versiones y SHA-256 obligatorio', () {
-    test('Detecta versiones nuevas por versionCode y semver', () {
+    test('Detecta versiones nuevas por versionCode y semver y rechaza downgrades de versionCode', () {
       expect(
         GithubUpdaterService.isNewerVersion(
           installedVersion: '0.1.0',
@@ -367,6 +428,16 @@ void main() {
           installedBuild: 5,
           remoteVersion: '1.2.0',
           remoteBuild: 5,
+        ),
+        isFalse,
+      );
+      // Nunca ofrecer un release con versionCode menor o igual aunque semver sea mayor
+      expect(
+        GithubUpdaterService.isNewerVersion(
+          installedVersion: '1.0.0',
+          installedBuild: 5,
+          remoteVersion: '2.0.0',
+          remoteBuild: 4,
         ),
         isFalse,
       );

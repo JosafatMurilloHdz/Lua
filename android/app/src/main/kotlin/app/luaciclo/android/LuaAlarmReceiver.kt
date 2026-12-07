@@ -59,15 +59,17 @@ class LuaAlarmReceiver : BroadcastReceiver() {
             NotificationManagerCompat.from(context).notify(id, notification)
         }
 
-        // Reprogramar para el siguiente día
-        val nextObj = JSONObject().apply {
-            put("id", id)
-            put("title", title)
-            put("body", body)
-            put("hour", hour)
-            put("minute", minute)
-            put("active", true)
+        // Reprogramar para el siguiente día únicamente si el recordatorio sigue activo
+        if (LuaAlarmScheduler.isAlarmActive(context, id)) {
+            val nextObj = JSONObject().apply {
+                put("id", id)
+                put("title", title)
+                put("body", body)
+                put("hour", hour)
+                put("minute", minute)
+                put("active", true)
+            }
+            LuaAlarmScheduler.scheduleSingleAlarm(context, nextObj)
         }
-        LuaAlarmScheduler.scheduleSingleAlarm(context, nextObj)
     }
 }

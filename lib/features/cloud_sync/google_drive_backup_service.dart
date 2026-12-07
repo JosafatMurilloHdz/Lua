@@ -108,6 +108,15 @@ class GoogleDriveBackupService {
     );
   }
 
+  /// Cancela la tarea periódica de respaldo en segundo plano (usado en borrado total).
+  static Future<void> cancelBackgroundSchedule() async {
+    try {
+      await Workmanager().cancelByUniqueName(kLuaDailyBackupTask);
+    } catch (_) {
+      // No-op fuera de Android
+    }
+  }
+
   /// Inicia sesión con Google en primer plano solicitando solo `drive.appdata`.
   /// Nunca persiste el correo electrónico en texto plano: guarda un identificador opaco SHA-256.
   Future<bool> connectGoogleAccount() async {
@@ -131,8 +140,10 @@ class GoogleDriveBackupService {
   }
 
   Future<void> disconnectGoogleAccount() async {
-    final googleSignIn = _createGoogleSignIn();
-    await googleSignIn.signOut();
+    try {
+      final googleSignIn = _createGoogleSignIn();
+      await googleSignIn.signOut();
+    } catch (_) {}
     await keyManager.clearCloudAndBackupKeys();
     await (db.delete(db.estadoRespaldoNube)
           ..where((t) => t.proveedor.equals('google_drive')))
@@ -140,8 +151,8 @@ class GoogleDriveBackupService {
   }
 
   /// Configura o rota la contraseña de respaldo + genera un nuevo código de recuperación.
-  /// La DEK y el encabezado A/B solo se persisten juntos tras cifrar con éxito, evitando estados
-  /// desincronizados si algo falla a mitad del proceso.
+  /// La DEK y el encabezado A/B solo se persisten tras confirmar la subida (si hay sesión),
+  /// para nunca dejar a WorkManager cifrando con un código de recuperación que la usuaria no vio.
   Future<({String recoveryCode, bool uploaded})> configureBackupPassphraseAndUpload({
     required String backupPassword,
     bool rotateExistingDek = false,
@@ -161,7 +172,6 @@ class GoogleDriveBackupService {
     );
 
     final header = EnvelopeBackupCrypto.extractHeader(encryptedBytes);
-    await keyManager.saveBackupDekAndHeader(dek: candidateDek, header: header);
 
     var uploaded = false;
     final token = await _acquireSilentAccessToken();
@@ -170,11 +180,14 @@ class GoogleDriveBackupService {
         accessToken: token,
         encryptedBytes: encryptedBytes,
       );
+      await keyManager.saveBackupDekAndHeader(dek: candidateDek, header: header);
       await _upsertCloudState(
         logicalHash: logicalHash,
         lastBackupIso: DateTime.now().toUtc().toIso8601String(),
       );
       uploaded = true;
+    } else {
+      await keyManager.saveBackupDekAndHeader(dek: candidateDek, header: header);
     }
 
     return (recoveryCode: recoveryCode, uploaded: uploaded);

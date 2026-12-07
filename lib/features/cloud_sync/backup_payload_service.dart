@@ -20,8 +20,9 @@ class BackupPayloadService {
       final pregnancy = await _db.select(_db.seguimientoEmbarazo).get();
       final contraceptive = await _db.select(_db.configuracionAnticonceptivo).get();
       final reminders = await _db.select(_db.recordatoriosProgramados).get();
-      final cloudState = await _db.select(_db.estadoRespaldoNube).get();
 
+      // Excluimos `estado_respaldo_nube` porque almacena metadatos locales del dispositivo
+      // (hash de subida y timestamp) que romperían la deduplicación determinística.
       return <String, dynamic>{
         'backup_format_version': BackupMigrator.currentFormatVersion,
         'app_schema_version': _db.schemaVersion,
@@ -35,7 +36,6 @@ class BackupPayloadService {
           'seguimiento_embarazo': pregnancy.map((e) => e.toJson()).toList(),
           'configuracion_anticonceptivo': contraceptive.map((e) => e.toJson()).toList(),
           'recordatorios_programados': reminders.map((e) => e.toJson()).toList(),
-          'estado_respaldo_nube': cloudState.map((e) => e.toJson()).toList(),
         },
       };
     });
@@ -108,8 +108,7 @@ class BackupPayloadService {
 
       // No se importa `estado_respaldo_nube` de otro dispositivo para evitar arrastrar
       // un `hashContenidoLogico` o cuenta remota ajenos que omitan futuros respaldos.
+      await _db.ensureDefaultProfile();
     });
-
-    await _db.ensureDefaultProfile();
   }
 }

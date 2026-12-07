@@ -406,6 +406,9 @@ class EnvelopeBackupCrypto {
       payloadNonce = base64Decode(nonceStr);
       ciphertext = base64Decode(cipherStr);
       macBytes = base64Decode(macStr);
+      if (payloadNonce.length != 12 || macBytes.length != 16) {
+        throw const FormatException('Longitudes de nonce o MAC inválidas');
+      }
     } catch (_) {
       throw BackupDecryptionException('Estructura cifrada del respaldo incompleta o corrupta.');
     }
@@ -487,6 +490,9 @@ class EnvelopeBackupCrypto {
       nonce = base64Decode(nonceStr);
       ciphertext = base64Decode(cipherStr);
       macBytes = base64Decode(macStr);
+      if (salt.length < 8 || nonce.length != 12 || macBytes.length != 16) {
+        throw const FormatException('Longitudes del bloque envuelto inválidas');
+      }
     } catch (_) {
       throw BackupDecryptionException('El bloque de llave del respaldo está corrupto.');
     }

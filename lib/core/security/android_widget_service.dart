@@ -16,18 +16,39 @@ class AndroidWidgetService {
     final String subtext;
 
     if (discreetMode) {
-      headline = discreetText.trim().isEmpty ? 'Lúa · Bienestar diario' : discreetText.trim();
+      final clean = discreetText.trim();
+      headline = clean.isEmpty ? 'Bienestar diario' : clean;
       subtext = 'Toca para abrir tu registro rápido';
     } else {
       final today = analysis.todayStatus;
-      headline = today.cycleDayNumber != null
-          ? 'Día ${today.cycleDayNumber} · ${today.primaryTitle}'
-          : today.primaryTitle;
-      subtext = analysis.daysUntilNextPeriod != null
-          ? 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días'
-          : today.subtitle;
+      headline = today.primaryTitle;
+      final days = analysis.daysUntilNextPeriod;
+      if (days == 0) {
+        subtext = 'Periodo previsto hoy';
+      } else if (days == 1) {
+        subtext = 'Siguiente periodo mañana';
+      } else if (days != null) {
+        subtext = 'Siguiente periodo en $days días';
+      } else {
+        subtext = today.subtitle;
+      }
     }
 
+    await _pushUpdate(headline: headline, subtext: subtext);
+  }
+
+  /// Restaura el widget a texto genérico neutro (usado tras borrado total de datos).
+  static Future<void> resetToDiscreet() async {
+    await _pushUpdate(
+      headline: 'Bienestar diario',
+      subtext: 'Toca para abrir tu registro rápido',
+    );
+  }
+
+  static Future<void> _pushUpdate({
+    required String headline,
+    required String subtext,
+  }) async {
     try {
       await _channel.invokeMethod<bool>('updateWidget', {
         'headline': headline,
@@ -35,6 +56,8 @@ class AndroidWidgetService {
       });
     } on MissingPluginException {
       // No-op en pruebas unitarias fuera de Android
+    } on PlatformException {
+      // Ignorar fallo transitorio de widget sin afectar la UI
     }
   }
 }
