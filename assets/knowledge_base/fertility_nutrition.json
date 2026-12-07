@@ -1,0 +1,65 @@
+{
+  "fertility_guide": {
+    "timing_title": "Momento y frecuencia ideal al buscar embarazo",
+    "timing_body": "No es necesario esperar únicamente al día marcado como ovulación. Mantener relaciones cada 24 a 48 horas durante los tres días previos y el mismo día estimado de ovulación ofrece las mayores probabilidades de concepción, pues asegura que ya existan espermatozoides capacitados esperando en las trompas de Falopio cuando se libera el óvulo.",
+    "wilcox_context": "Contexto educativo (estudios clínicos clásicos como Wilcox et al.): en parejas sanas sin protección, la probabilidad biológica de concebir en un solo ciclo ovulatorio alcanza su pico alrededor del 25 % al 33 % cuando las relaciones ocurren en los días fértiles clave. Por eso Lúa muestra etiquetas cualitativas claras en el día a día en lugar de porcentajes rígidos.",
+    "lubricants_tip": "Lubricantes íntimos: algunos productos comerciales pueden reducir la movilidad espermática por su pH u osmolaridad. Si buscas embarazo y necesitas lubricación adicional, elige un lubricante isotónico formulado específicamente para fertilidad.",
+    "preconception_checklist": [
+      {
+        "id": "folic_acid",
+        "title": "Ácido fólico diario (1 a 3 meses antes)",
+        "detail": "Habitualmente recomendado por ginecología antes de concebir para apoyar el desarrollo temprano del tubo neural."
+      },
+      {
+        "id": "vitamin_d_iron",
+        "title": "Revisar vitamina D, hierro y omega-3",
+        "detail": "Un chequeo preconcepcional sencillo permite detectar reservas bajas de ferritina o vitamina D a tiempo."
+      },
+      {
+        "id": "sleep_7_8h",
+        "title": "Dormir entre 7 y 8 horas",
+        "detail": "El descanso estable cuida la señalización hormonal del hipotálamo y la regularidad ovulatoria."
+      },
+      {
+        "id": "hydration_mucus",
+        "title": "Hidratación suficiente cada día",
+        "detail": "Favorece la producción de moco cervical claro y elástico durante la ventana fértil."
+      },
+      {
+        "id": "reduce_substances",
+        "title": "Reducir exceso de cafeína, alcohol y tabaco (ambos)",
+        "detail": "Beneficia tanto la calidad ovocitaria como la calidad espermática de la pareja."
+      }
+    ]
+  },
+  "nutrition_guide": [
+    {
+      "id": "menstrual_iron",
+      "phase": "Menstruación",
+      "title": "Hierro + Vitamina C para reponer energía",
+      "summary": "Combina alimentos ricos en hierro (lentejas, frijoles negros, espinacas, huevo o carnes magras) con vitamina C natural (naranja, limón, guayaba, fresas o pimiento) para mejorar su absorción intestinal.",
+      "examples": ["Tacos de frijol negro con pico de gallo y limón", "Lentejas con pimiento rojo y agua de guayaba", "Espinacas salteadas con huevo y naranja"]
+    },
+    {
+      "id": "menstrual_omega3",
+      "phase": "Menstruación",
+      "title": "Omega-3 e infusiones tibias contra los cólicos",
+      "summary": "Los ácidos grasos omega-3 (pescado azul, nueces, semillas de chía) y las infusiones de jengibre o manzanilla cuentan con buen respaldo para moderar la inflamación y suavizar los cólicos menstruales.",
+      "examples": ["Té tibio de jengibre fresco o manzanilla", "Yogur natural con semillas de chía y nueces", "Salmón o sardina al horno con verduras"]
+    },
+    {
+      "id": "luteal_magnesium",
+      "phase": "Fase lútea y SPM",
+      "title": "Magnesio, calcio y moderación de sodio",
+      "summary": "En los días previos a la regla, el magnesio, el calcio y una buena hidratación ayudan a reducir calambres, hinchazón y sensibilidad mamaria; moderar el exceso de sodio alivia la retención de líquidos.",
+      "examples": ["Almendras o semillas de calabaza", "Yogur natural con plátano y cacao amargo", "Verduras de hoja verde con limón"]
+    },
+    {
+      "id": "luteal_complex_carbs",
+      "phase": "Fase lútea y SPM",
+      "title": "Carbohidratos complejos sin culpa",
+      "summary": "Es fisiológico que aumente un poco el apetito antes de la regla. Elegir carbohidratos con fibra mantiene estable la saciedad y el ánimo durante el día sin dietas restrictivas.",
+      "examples": ["Avena cocida con canela y fruta", "Camote horneado", "Arroz integral con legumbres"]
+    }
+  ]
+}

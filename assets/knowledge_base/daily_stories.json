@@ -1,0 +1,102 @@
+{
+  "stories": [
+    {
+      "id": "cramps_prostaglandins",
+      "trigger_symptom": "colicos",
+      "trigger_phase": "menstrual",
+      "short_label": "Alivio cólicos",
+      "color_hex": "#FF6B81",
+      "slides": [
+        {
+          "title": "¿Por qué duelen los cólicos?",
+          "body": "Durante la menstruación el útero libera prostaglandinas para desprender el endometrio. Cuando son abundantes, las contracciones se sienten intensas en el vientre bajo o la espalda."
+        },
+        {
+          "title": "Qué puedes hacer en los próximos 15 minutos",
+          "body": "Aplica calor tibio sobre el vientre bajo, toma una infusión caliente de jengibre o manzanilla y prueba la postura del Niño durante 2 minutos desde el Modo Alivio de Lúa."
+        }
+      ]
+    },
+    {
+      "id": "menstrual_iron_boost",
+      "trigger_symptom": "",
+      "trigger_phase": "menstrual",
+      "short_label": "Hierro + Vit C",
+      "color_hex": "#B82035",
+      "slides": [
+        {
+          "title": "Tu cuerpo está renovando tejido",
+          "body": "En días de sangrado activo es normal notar menor energía. Escucha tu ritmo y prioriza descanso real."
+        },
+        {
+          "title": "Combinación inteligente",
+          "body": "Acompaña tus legumbres, espinacas o huevo con limón, guayaba, fresas o naranja: la vitamina C multiplica la absorción del hierro vegetal."
+        }
+      ]
+    },
+    {
+      "id": "fertile_mucus_guide",
+      "trigger_symptom": "",
+      "trigger_phase": "fertile",
+      "short_label": "Flujo fértil",
+      "color_hex": "#2EC4B6",
+      "slides": [
+        {
+          "title": "Señal natural de estrógeno alto",
+          "body": "En tu ventana fértil el moco cervical cambia hacia una textura acuosa o elástica tipo clara de huevo para nutrir y facilitar el paso de espermatozoides."
+        },
+        {
+          "title": "Regístralo para mayor precisión",
+          "body": "Anotar tu flujo en Lúa ayuda a ajustar con prudencia tu ventana fértil real de este mes sin depender solo del calendario."
+        }
+      ]
+    },
+    {
+      "id": "ovulation_peak",
+      "trigger_symptom": "",
+      "trigger_phase": "ovulation",
+      "short_label": "Ovulación hoy",
+      "color_hex": "#845EC2",
+      "slides": [
+        {
+          "title": "El pico de la hormona LH",
+          "body": "Alrededor de este día el folículo dominante libera el óvulo maduro hacia la trompa de Falopio, donde permanece viable cerca de 24 horas."
+        },
+        {
+          "title": "Atenta a tus objetivos",
+          "body": "Si buscas embarazo, este es uno de tus días clave. Si prefieres evitarlo, recuerda que Lúa no sustituye un método anticonceptivo de barrera o médico."
+        }
+      ]
+    },
+    {
+      "id": "luteal_calm_pms",
+      "trigger_symptom": "",
+      "trigger_phase": "luteal",
+      "short_label": "Calma lútea",
+      "color_hex": "#FF9E7D",
+      "slides": [
+        {
+          "title": "Progesterona en acción",
+          "body": "En la segunda mitad del ciclo puede aumentar ligeramente tu apetito y la necesidad de sueño. No es falta de disciplina: es fisiología."
+        },
+        {
+          "title": "Pequeños aliados",
+          "body": "Almendras, plátano, avena, agua suficiente y caminar suave ayudan a sobrellevar la hinchazón y los cambios de ánimo."
+        }
+      ]
+    },
+    {
+      "id": "pregnancy_care",
+      "trigger_symptom": "",
+      "trigger_phase": "pregnancy",
+      "short_label": "Tu semana",
+      "color_hex": "#F6AE2D",
+      "slides": [
+        {
+          "title": "Acompañamiento semanal sin conexión",
+          "body": "Explora en Mi Cuerpo la evolución de tu organismo y del bebé desde la semana 1 hasta la 40, junto con los signos de alarma obstétrica."
+        }
+      ]
+    }
+  ]
+}

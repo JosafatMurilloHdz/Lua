@@ -1,7 +1,7 @@
 name: lua_ciclo
 description: "Lúa - Seguimiento inteligente del ciclo menstrual, fertilidad, embarazo y bienestar femenino para Android con privacidad local."
 publish_to: 'none'
-version: 1.1.0+3
+version: 2.0.0+4
 
 environment:
   sdk: ^3.10.0
@@ -61,6 +61,7 @@ flutter:
     - assets/logo_lua.png
     - assets/logo_lua.svg
     - assets/banner_lua.png
+    - assets/knowledge_base/
 
   fonts:
     - family: PlusJakartaSans

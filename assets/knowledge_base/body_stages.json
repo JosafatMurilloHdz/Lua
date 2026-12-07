@@ -1,0 +1,72 @@
+{
+  "before_pregnancy": [
+    {
+      "id": "menstrual",
+      "title": "Fase menstrual",
+      "days_hint": "Días 1 a 5 aprox.",
+      "summary": "El útero desprende el recubrimiento endometrial del ciclo anterior porque no hubo implantación.",
+      "hormones": "Estrógeno y progesterona están bajos; el cerebro empieza a liberar hormona foliculoestimulante (FSH) hacia los ovarios.",
+      "body_feel": "Es común sentir menor energía física, sensibilidad pélvica o cólicos provocados por prostaglandinas que ayudan al útero a contraerse."
+    },
+    {
+      "id": "follicular",
+      "title": "Fase folicular",
+      "days_hint": "Días 6 a 13 aprox.",
+      "summary": "Varios folículos crecen dentro del ovario hasta que uno se vuelve dominante y produce estrógeno creciente.",
+      "hormones": "El estrógeno engrosa de nuevo las paredes del útero con vasos sanguíneos ricos en nutrientes y hace el moco cervical más húmedo.",
+      "body_feel": "Suelen aumentar la vitalidad, la claridad mental, el estado de ánimo y la hidratación de la piel."
+    },
+    {
+      "id": "ovulation",
+      "title": "Ovulación",
+      "days_hint": "Alrededor de 14 días antes de tu siguiente regla",
+      "summary": "Un pico rápido de hormona luteinizante (LH) abre el folículo maduro y libera el óvulo hacia las fimbrias de la trompa de Falopio.",
+      "hormones": "Pico de LH y estrógeno máximo; el moco cervical se vuelve transparente y elástico (clara de huevo).",
+      "body_feel": "Algunas mujeres perciben mayor deseo sexual o una molestia breve en un costado del vientre bajo (mittelschmerz)."
+    },
+    {
+      "id": "luteal",
+      "title": "Fase lútea e implantación",
+      "days_hint": "Últimos 12 a 14 días del ciclo",
+      "summary": "El folículo vacío se transforma en el cuerpo lúteo, productor de progesterona que estabiliza el endometrio y eleva ligeramente la temperatura basal.",
+      "hormones": "Progesterona predominante. Si no hay fecundación, el cuerpo lúteo cede y descienden ambas hormonas para iniciar una nueva regla.",
+      "body_feel": "Si hubo fecundación en la trompa, el embrión viaja de 5 a 6 días hasta anidarse en el endometrio; en algunos casos aparece un manchado rosado muy leve (sangrado de implantación), distinto de una menstruación adelantada."
+    }
+  ],
+  "postpartum": {
+    "uterine_involution": {
+      "title": "Recuperación del útero y entuertos",
+      "body": "Tras el nacimiento, el útero pesa cerca de un kilogramo y vuelve de forma gradual a su tamaño habitual en unas seis semanas mediante contracciones naturales llamadas entuertos, que suelen notarse más al amamantar debido a la oxitocina."
+    },
+    "lochia_stages": [
+      {
+        "stage": "Loquios rubra (días 1 a 4)",
+        "color_hex": "#C92A42",
+        "description": "Sangrado rojo vivo abundante, similar a una regla fuerte; pueden aparecer pequeños coágulos al ponerse de pie."
+      },
+      {
+        "stage": "Loquios serosa (días 5 a 14)",
+        "color_hex": "#D98A7C",
+        "description": "Flujo rosado o marrón más acuoso y en menor cantidad conforme cicatriza el lecho placentario."
+      },
+      {
+        "stage": "Loquios alba (semanas 2 a 6)",
+        "color_hex": "#E7DFD3",
+        "description": "Secreción blanquecina o amarillenta suave y sin mal olor hasta desaparecer por completo."
+      }
+    ],
+    "lochia_red_flags": "Acude a valoración médica si aparece fiebre, mal olor penetrante en los loquios, dolor abdominal que empeora o coágulos grandes y persistentes.",
+    "hormones_and_fertility": {
+      "title": "Hormonas, lactancia y regreso de la fertilidad",
+      "body": "Al salir la placenta caen bruscamente el estrógeno y la progesterona mientras suben la prolactina y la oxitocina. Amamantar de forma exclusiva puede retrasar el regreso de la regla varios meses, pero recuerda un dato fisiológico clave: la primera ovulación posparto ocurre alrededor de 14 días ANTES del primer sangrado, por lo que existe posibilidad real de embarazo antes de ver tu primer periodo."
+    },
+    "pelvic_floor_and_healing": {
+      "title": "Cicatrización y suelo pélvico",
+      "body": "Tanto tras parto vaginal (cuidado del periné) como tras cesárea (cuidado de la herida sin cargar peso excesivo), respeta tus tiempos de descanso e inicia la rehabilitación suave del suelo pélvico una vez que tu médica o fisioterapeuta lo autorice."
+    },
+    "emotional_health": {
+      "title": "Tristeza posparto (baby blues) frente a depresión posparto",
+      "body": "Durante los primeros diez días es muy frecuente sentir llanto fácil, sensibilidad o agobio transitorio (baby blues) por el reajuste hormonal y la falta de sueño. Si la tristeza intensa, la ansiedad paralizante, el insomnio persistente o la desconexión duran más de dos semanas, pide apoyo profesional oportuno: la depresión posparto tiene tratamiento eficaz y no tienes que atravesarla sola."
+    }
+  }
+}

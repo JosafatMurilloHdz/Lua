@@ -9,7 +9,9 @@ import '../health_alerts/gynecological_pdf_service.dart';
 import '../health_alerts/health_alerts_detector.dart';
 import '../wellness/cramps_relief_screen.dart';
 import '../wellness/share_mood_card_dialog.dart';
+import 'fertility_nutrition_screen.dart';
 import 'fluids_catalog_screen.dart';
+import 'pregnancy_journey_screen.dart';
 
 /// Pestaña Mi Cuerpo (v1.x): catálogo ilustrado de fluidos cervicales y sangrados,
 /// detector local de patrones preventivos, exportador PDF offline, modo de alivio para
@@ -110,6 +112,30 @@ class BodyGuideScreen extends ConsumerWidget {
               ),
             const SizedBox(height: 10),
           ],
+
+          _HubCard(
+            icon: Icons.child_friendly_rounded,
+            color: LuaColors.pregnancyPostpartum.accessibleText,
+            bgColor: LuaColors.pregnancyPostpartum.background,
+            title: '¿Qué pasa antes, durante y después del embarazo?',
+            subtitle:
+                'Recorrido interactivo offline: fases del ciclo, semanas 1 a 40 con signos de alarma, posparto completo y salida respetuosa ante pérdida.',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const PregnancyJourneyScreen()),
+            ),
+          ),
+
+          _HubCard(
+            icon: Icons.spa_rounded,
+            color: LuaColors.fertile.accessibleText,
+            bgColor: LuaColors.fertile.background,
+            title: 'Fertilidad y alimentación basada en evidencia',
+            subtitle:
+                'Ventana óptima de concepción, checklist preconcepcional interactivo y nutrición clínica práctica para cólicos y SPM.',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const FertilityNutritionScreen()),
+            ),
+          ),
 
           _HubCard(
             icon: Icons.water_drop_rounded,

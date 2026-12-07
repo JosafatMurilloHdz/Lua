@@ -16,6 +16,8 @@ import '../github_updater/update_sheet.dart';
 import '../wellness/cramps_relief_screen.dart';
 import '../wellness/share_mood_card_dialog.dart';
 import 'widgets/cycle_ring_painter.dart';
+import 'widgets/daily_stories_carousel.dart';
+import 'widgets/hormone_curves_chart.dart';
 
 /// Pantalla principal "Hoy" (v1.x) con:
 /// - Anillo interactivo con giro táctil háptico para explorar días pasados/futuros
@@ -183,7 +185,18 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     final engine = ref.watch(cycleEngineProvider);
     final input = ref.watch(cycleEngineInputProvider);
     final periods = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
+    final symptoms = ref.watch(symptomsProvider).valueOrNull ?? const [];
+    final recentSymptomCodes = symptoms
+        .where((s) =>
+            LocalDateUtil.compare(
+              s.fecha,
+              LocalDateUtil.addDays(LocalDateUtil.todayIso(), -3),
+            ) >=
+            0)
+        .map((s) => s.codigoSintoma)
+        .toSet();
     final hasOpenPeriod = periods.any((p) => p.fechaFin == null);
+    final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -555,6 +568,23 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
               ),
             ),
           ],
+
+          const SizedBox(height: 16),
+
+          // Historias diarias contextuales (v2.0)
+          DailyStoriesCarousel(
+            activeKind: analysis.todayStatus.kind,
+            recentSymptomCodes: recentSymptomCodes,
+          ),
+
+          const SizedBox(height: 12),
+
+          // Gráfica ilustrativa de las 4 curvas hormonales (oculta en modo anticonceptivo hormonal)
+          HormoneCurvesReferenceCard(
+            goalMode: goalMode,
+            cycleDay: analysis.todayStatus.cycleDayNumber ?? 1,
+            cycleLength: analysis.estimatedCycleLength,
+          ),
 
           const SizedBox(height: 12),
 
