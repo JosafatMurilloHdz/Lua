@@ -32,14 +32,18 @@ Future<void> _bootstrapAndRunApp() async {
 
   AppDatabase db;
   PerfilUsuariaData profile;
+  var dbExistedBeforeOpen = false;
   try {
-    final dbExists = await AppDatabase.databaseFileExists();
+    dbExistedBeforeOpen = await AppDatabase.databaseFileExists();
     final dbKeyHex = await keyManager.getOrCreateDatabaseKeyHex(
-      databaseFileExists: dbExists,
+      databaseFileExists: dbExistedBeforeOpen,
     );
     db = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
     profile = await db.ensureDefaultProfile();
   } on SqlCipherUnavailableException catch (e) {
+    if (!dbExistedBeforeOpen) {
+      await AppDatabase.deleteDatabaseFiles();
+    }
     runApp(_FatalEncryptionErrorApp(message: e.message));
     return;
   } on DatabaseKeyMissingException catch (e) {
@@ -53,15 +57,28 @@ Future<void> _bootstrapAndRunApp() async {
       ),
     );
     return;
-  } catch (_) {
+  } catch (e) {
+    if (!dbExistedBeforeOpen) {
+      await AppDatabase.deleteDatabaseFiles();
+    }
+    final sanitizedDetail = '${e.runtimeType}: $e'
+        .replaceAll(RegExp(r'[0-9a-fA-F]{32,}'), '[redacted]');
+    final trimmedDetail = sanitizedDetail.length > 220
+        ? '${sanitizedDetail.substring(0, 220)}…'
+        : sanitizedDetail;
     runApp(
       _DatabaseRecoveryApp(
         key: UniqueKey(),
-        title: 'No se pudo abrir la base cifrada',
-        message:
-            'El almacén seguro de Android o el archivo local de la base de datos no respondió '
-            'con la llave esperada. No se han borrado tus datos automáticamente. '
-            'Puedes reintentar o reiniciar la base local para restaurar desde un respaldo .luabackup.',
+        title: dbExistedBeforeOpen
+            ? 'No se pudo abrir la base cifrada'
+            : 'No se pudo inicializar la base cifrada',
+        message: dbExistedBeforeOpen
+            ? 'El almacén seguro de Android o el archivo local de la base de datos no respondió '
+                'con la llave esperada. No se han borrado tus datos automáticamente. '
+                'Puedes reintentar o reiniciar la base local para restaurar desde un respaldo .luabackup.'
+            : 'Ocurrió un error al crear tu base de datos cifrada inicial en este dispositivo. '
+                'Puedes reintentar o reiniciar la inicialización local.',
+        diagnosticDetail: trimmedDetail,
         keyManager: keyManager,
         onResetConfirmed: _resetLocalDatabaseAndRestart,
       ),
@@ -329,12 +346,14 @@ class _DatabaseRecoveryApp extends StatefulWidget {
     super.key,
     required this.title,
     required this.message,
+    this.diagnosticDetail,
     required this.keyManager,
     required this.onResetConfirmed,
   });
 
   final String title;
   final String message;
+  final String? diagnosticDetail;
   final LocalKeyManager keyManager;
   final Future<void> Function(LocalKeyManager keyManager) onResetConfirmed;
 
@@ -393,7 +412,7 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
       home: Builder(
         builder: (ctx) => Scaffold(
           body: Center(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -407,6 +426,22 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
                   ),
                   const SizedBox(height: 10),
                   Text(widget.message, textAlign: TextAlign.center),
+                  if (widget.diagnosticDetail != null &&
+                      widget.diagnosticDetail!.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.05),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: SelectableText(
+                        widget.diagnosticDetail!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 11, color: Colors.black54),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 24),
                   if (_busy)
                     const CircularProgressIndicator()

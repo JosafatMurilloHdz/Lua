@@ -1,4 +1,3 @@
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -11,6 +10,12 @@ import 'package:sqlite3/open.dart';
 import 'tables.dart';
 
 part 'app_database.g.dart';
+
+void _setupSqlCipherIsolate() {
+  if (Platform.isAndroid) {
+    open.overrideFor(OperatingSystem.android, openCipherOnAndroid);
+  }
+}
 
 /// Excepción crítica lanzada si SQLCipher no está activo al abrir la base.
 class SqlCipherUnavailableException implements Exception {
@@ -63,7 +68,8 @@ class AppDatabase extends _$AppDatabase {
   }
 
   /// Abre la base de datos cifrada con SQLCipher (AES-256) y modo WAL en Android.
-  /// Ejecuta verificación obligatoria `SELECT cipher_version();` antes de permitir lecturas/escrituras.
+  /// Configura `openCipherOnAndroid` dentro del isolate en segundo plano de Drift y
+  /// verifica `PRAGMA cipher_version;` antes de permitir lecturas o escrituras.
   static Future<AppDatabase> openEncrypted({
     required String encryptionKeyHex,
     String dbFileName = defaultDbFileName,
@@ -78,9 +84,14 @@ class AppDatabase extends _$AppDatabase {
 
     final executor = NativeDatabase.createInBackground(
       dbFile,
+      isolateSetup: _setupSqlCipherIsolate,
       setup: (rawDb) {
-        // 1. Verificación activa obligatoria de SQLCipher
-        final versionResult = rawDb.select('SELECT cipher_version();');
+        // 1. Aplicar la llave criptográfica de 256 bits PRIMERO (requisito de SQLCipher)
+        final safeKey = encryptionKeyHex.replaceAll("'", '');
+        rawDb.execute("PRAGMA key = \"x'$safeKey'\";");
+
+        // 2. Verificación activa obligatoria de SQLCipher
+        final versionResult = rawDb.select('PRAGMA cipher_version;');
         final cipherVersion =
             versionResult.isNotEmpty ? versionResult.first.values.first : null;
         if (cipherVersion == null || cipherVersion.toString().trim().isEmpty) {
@@ -88,10 +99,6 @@ class AppDatabase extends _$AppDatabase {
             'SQLCipher no está cargado; se aborta la apertura para impedir escritura en texto plano.',
           );
         }
-
-        // 2. Llave criptográfica de 256 bits desde Android Keystore
-        final safeKey = encryptionKeyHex.replaceAll("'", '');
-        rawDb.execute("PRAGMA key = \"x'$safeKey'\";");
 
         // 3. Concurrencia segura para WorkManager + UI (WAL + busy_timeout)
         rawDb.execute('PRAGMA journal_mode = WAL;');
@@ -159,8 +166,4 @@ class AppDatabase extends _$AppDatabase {
       await ensureDefaultProfile();
     });
   }
-}
-
-DynamicLibrary openCipherOnAndroid() {
-  return DynamicLibrary.open('libsqlcipher.so');
 }

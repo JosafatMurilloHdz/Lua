@@ -36,7 +36,7 @@ En el repositorio `JosafatMurilloHdz/Lua`, entra a **Settings > Secrets and vari
 
 ## 3. Publicación automática de una nueva versión (OTA)
 
-Para compilar el paquete `app-arm64-v8a-release.apk`, calcular su huella `SHA-256`, generar `version.json` y publicar la entrega en GitHub Releases, actualiza `version:` en `pubspec.yaml` (subiendo el número tras el `+`) y sube una etiqueta semántica que coincida con la versión de `pubspec.yaml`:
+Para compilar el paquete `lua-ciclo-<version>.apk` (ARM64), calcular su huella `SHA-256`, generar `version.json` y publicar la entrega en GitHub Releases, actualiza `version:` en `pubspec.yaml` (subiendo el número tras el `+`) y sube una etiqueta semántica que coincida con la versión de `pubspec.yaml`:
 
 ```bash
 git tag v1.0.0

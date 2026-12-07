@@ -100,21 +100,22 @@ jobs:
           REPO_FULL_NAME: ${{ github.repository }}
         run: |
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk dist/app-arm64-v8a-release.apk
-
           RAW_VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
           VERSION_NAME=$(echo "$RAW_VERSION" | cut -d'+' -f1)
           VERSION_CODE=$(echo "$RAW_VERSION" | cut -d'+' -f2 -s)
+          APK_FILENAME="lua-ciclo-${VERSION_NAME}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_FILENAME}"
+
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG_NAME="${GITHUB_REF_NAME}"
           else
             TAG_NAME="v${VERSION_NAME}"
           fi
 
-          SHA256=$(sha256sum dist/app-arm64-v8a-release.apk | awk '{print $1}')
-          SIZE_BYTES=$(stat -c%s dist/app-arm64-v8a-release.apk)
+          SHA256=$(sha256sum "dist/${APK_FILENAME}" | awk '{print $1}')
+          SIZE_BYTES=$(stat -c%s "dist/${APK_FILENAME}")
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES/1048576}")
-          APK_URL="https://github.com/${REPO_FULL_NAME}/releases/download/${TAG_NAME}/app-arm64-v8a-release.apk"
+          APK_URL="https://github.com/${REPO_FULL_NAME}/releases/download/${TAG_NAME}/${APK_FILENAME}"
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           NOTES="${RELEASE_NOTES}"
@@ -143,6 +144,7 @@ jobs:
           cat dist/version.json
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
 
       - name: Guardar símbolos de ofuscación como artefacto privado del workflow
         uses: actions/upload-artifact@v4
@@ -159,12 +161,12 @@ jobs:
           body: |
             ### Lúa ${{ steps.metadata.outputs.version_name }} (Android ARM64)
 
-            Instalación directa y actualización automática in-app vía **GitHub Releases**.
+            Instalación directa (`${{ steps.metadata.outputs.apk_filename }}`) y actualización automática in-app vía **GitHub Releases**.
             Conserva intacta tu base de datos cifrada SQLCipher al actualizar sobre una versión previa firmada con la misma llave.
 
             Consulta `version.json` para el código de integridad `SHA-256`.
           files: |
-            dist/app-arm64-v8a-release.apk
+            dist/${{ steps.metadata.outputs.apk_filename }}
             dist/version.json
 
       - name: Limpiar llaves temporales del runner
