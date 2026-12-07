@@ -1,12 +1,18 @@
 package app.luaciclo.android
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,9 +24,11 @@ class MainActivity : FlutterFragmentActivity() {
         private const val SECURITY_CHANNEL = "app.luaciclo.android/security"
         private const val SAF_CHANNEL = "app.luaciclo.android/saf"
         private const val OTA_CHANNEL = "app.luaciclo.android/ota"
+        private const val ALARMS_CHANNEL = "app.luaciclo.android/alarms"
 
         private const val REQ_EXPORT_SAF = 4101
         private const val REQ_IMPORT_SAF = 4102
+        private const val REQ_POST_NOTIF = 4103
     }
 
     private var pendingSafResult: MethodChannel.Result? = null
@@ -147,6 +155,55 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(true)
                         } catch (e: Exception) {
                             result.error("INSTALL_ERROR", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ALARMS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "syncAlarms" -> {
+                        val json = call.argument<String>("alarmsJson") ?: "[]"
+                        LuaAlarmScheduler.syncAndRescheduleAll(applicationContext, json)
+                        result.success(true)
+                    }
+                    "canScheduleExactAlarms" -> {
+                        val alarmMgr = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            alarmMgr.canScheduleExactAlarms()
+                        } else {
+                            true
+                        }
+                        result.success(canExact)
+                    }
+                    "openExactAlarmSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                data = Uri.parse("package:$packageName")
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(true)
+                    }
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                ActivityCompat.requestPermissions(
+                                    this,
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    REQ_POST_NOTIF
+                                )
+                            }
+                            result.success(granted)
+                        } else {
+                            result.success(true)
                         }
                     }
                     else -> result.notImplemented()

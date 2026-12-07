@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import 'core/database/app_database.dart';
 import 'core/database/database_provider.dart';
 import 'core/router/app_router.dart';
 import 'core/security/biometric_lock_service.dart';
 import 'core/security/local_key_manager.dart';
+import 'core/security/reminder_alarm_service.dart';
 import 'core/security/screen_security_service.dart';
 import 'core/theme/lua_theme.dart';
+import 'features/cloud_sync/google_drive_backup_service.dart';
 import 'features/cycle_engine/models/cycle_models.dart';
 import 'features/github_updater/github_updater_service.dart';
 
@@ -18,7 +21,7 @@ Future<void> main() async {
   final keyManager = LocalKeyManager();
   final biometricLock = BiometricLockService();
 
-  // Limpiar APKs residuales descargados en actualizaciones anteriores
+  // 1. Limpiar APKs residuales de actualizaciones OTA previas
   final updater = GithubUpdaterService(biometricLockService: biometricLock);
   await updater.cleanupResidualApks();
 
@@ -28,6 +31,15 @@ Future<void> main() async {
     final profile = await db.ensureDefaultProfile();
     await ScreenSecurityService.setFlagSecure(profile.pantallaSegura);
 
+    // 2. Re-sincronizar alarmas nativas y programar respaldo diario en segundo plano
+    await ReminderAlarmService(biometricLockService: biometricLock)
+        .syncFromDatabase(db);
+    try {
+      await GoogleDriveBackupService.registerBackgroundSchedule(wifiOnly: true);
+    } catch (_) {
+      // Ignorar si la plataforma de pruebas no soporta WorkManager
+    }
+
     runApp(
       ProviderScope(
         overrides: [
@@ -35,28 +47,33 @@ Future<void> main() async {
           localKeyManagerProvider.overrideWithValue(keyManager),
           biometricLockServiceProvider.overrideWithValue(biometricLock),
         ],
-        child: const LuaApp(),
+        child: LuaApp(initialOnboardingCompleted: profile.onboardingCompletado),
       ),
     );
   } on SqlCipherUnavailableException catch (e) {
-    // Salvaguarda obligatoria: abortar arranque si SQLCipher no está disponible
     runApp(_FatalEncryptionErrorApp(message: e.message));
   }
 }
 
 class LuaApp extends ConsumerStatefulWidget {
-  const LuaApp({super.key});
+  const LuaApp({super.key, required this.initialOnboardingCompleted});
+
+  final bool initialOnboardingCompleted;
 
   @override
   ConsumerState<LuaApp> createState() => _LuaAppState();
 }
 
 class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
+  late final GoRouter _router;
   bool _locked = false;
 
   @override
   void initState() {
     super.initState();
+    _router = buildLuaRouter(
+      onboardingCompleted: widget.initialOnboardingCompleted,
+    );
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkInitialLock());
   }
@@ -125,7 +142,7 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
       ),
       darkTheme: LuaTheme.buildDarkTheme(),
       themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
-      routerConfig: luaRouter,
+      routerConfig: _router,
       builder: (context, child) {
         if (_locked) {
           return _BiometricLockOverlay(onUnlock: _attemptUnlock);

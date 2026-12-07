@@ -1,62 +1,184 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../features/body_guide/body_guide_screen.dart';
 import '../../features/calendar/calendar_screen.dart';
+import '../../features/daily_logger/daily_logger_sheet.dart';
 import '../../features/home_wheel/home_wheel_screen.dart';
+import '../../features/onboarding/onboarding_screen.dart';
+import '../../features/profile/profile_screen.dart';
 
-final GoRouter luaRouter = GoRouter(
-  initialLocation: '/hoy',
-  routes: [
-    StatefulShellRoute.indexedStack(
-      builder: (context, state, navigationShell) {
-        return _LuaBaseShell(navigationShell: navigationShell);
-      },
-      branches: [
-        StatefulShellBranch(
-          routes: [
-            GoRoute(
-              path: '/hoy',
-              builder: (context, state) => const HomeWheelScreen(),
-            ),
-          ],
-        ),
-        StatefulShellBranch(
-          routes: [
-            GoRoute(
-              path: '/calendario',
-              builder: (context, state) => const CalendarScreen(),
-            ),
-          ],
-        ),
-      ],
-    ),
-  ],
-);
+GoRouter buildLuaRouter({required bool onboardingCompleted}) {
+  return GoRouter(
+    initialLocation: onboardingCompleted ? '/hoy' : '/onboarding',
+    routes: [
+      GoRoute(
+        path: '/onboarding',
+        builder: (context, state) => const OnboardingScreen(),
+      ),
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) {
+          return _LuaMainNavigationShell(navigationShell: navigationShell);
+        },
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/hoy',
+                builder: (context, state) => const HomeWheelScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/calendario',
+                builder: (context, state) => const CalendarScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/mi-cuerpo',
+                builder: (context, state) => const BodyGuideScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/perfil',
+                builder: (context, state) => const ProfileScreen(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+  );
+}
 
-class _LuaBaseShell extends StatelessWidget {
-  const _LuaBaseShell({required this.navigationShell});
+/// Barra inferior fija de 4 pestañas (Hoy, Calendario, Mi Cuerpo, Perfil)
+/// con botón central elevado (+) de acción rápida para abrir el registro diario.
+class _LuaMainNavigationShell extends StatelessWidget {
+  const _LuaMainNavigationShell({required this.navigationShell});
 
   final StatefulNavigationShell navigationShell;
 
+  void _openQuickLogger(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const DailyLoggerSheet(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final idx = navigationShell.currentIndex;
+
     return Scaffold(
       body: navigationShell,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: navigationShell.currentIndex,
-        onDestinationSelected: (idx) => navigationShell.goBranch(idx),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.nightlight_round_outlined),
-            selectedIcon: Icon(Icons.nightlight_round),
-            label: 'Hoy',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined),
-            selectedIcon: Icon(Icons.calendar_month_rounded),
-            label: 'Calendario',
-          ),
-        ],
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+      floatingActionButton: FloatingActionButton(
+        tooltip: 'Registro rápido de hoy',
+        shape: const CircleBorder(),
+        elevation: 4,
+        backgroundColor: theme.colorScheme.primary,
+        foregroundColor: theme.colorScheme.onPrimary,
+        onPressed: () => _openQuickLogger(context),
+        child: const Icon(Icons.add_rounded, size: 30),
+      ),
+      bottomNavigationBar: BottomAppBar(
+        shape: const CircularNotchedRectangle(),
+        notchMargin: 8,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        height: 68,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _NavTabItem(
+              icon: Icons.nightlight_round_outlined,
+              selectedIcon: Icons.nightlight_round,
+              label: 'Hoy',
+              selected: idx == 0,
+              onTap: () => navigationShell.goBranch(0),
+            ),
+            _NavTabItem(
+              icon: Icons.calendar_month_outlined,
+              selectedIcon: Icons.calendar_month_rounded,
+              label: 'Calendario',
+              selected: idx == 1,
+              onTap: () => navigationShell.goBranch(1),
+            ),
+            const SizedBox(width: 48), // Espacio para el botón elevado (+)
+            _NavTabItem(
+              icon: Icons.favorite_outline_rounded,
+              selectedIcon: Icons.favorite_rounded,
+              label: 'Mi Cuerpo',
+              selected: idx == 2,
+              onTap: () => navigationShell.goBranch(2),
+            ),
+            _NavTabItem(
+              icon: Icons.person_outline_rounded,
+              selectedIcon: Icons.person_rounded,
+              label: 'Perfil',
+              selected: idx == 3,
+              onTap: () => navigationShell.goBranch(3),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NavTabItem extends StatelessWidget {
+  const _NavTabItem({
+    required this.icon,
+    required this.selectedIcon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected
+        ? Theme.of(context).colorScheme.primary
+        : Theme.of(context).colorScheme.onSurfaceVariant;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(selected ? selectedIcon : icon, color: color, size: 23),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: color,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

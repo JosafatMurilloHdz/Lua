@@ -3,309 +3,478 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_config.dart';
 import '../../core/database/database_provider.dart';
-import '../../core/security/envelope_backup_crypto.dart';
-import '../cloud_sync/backup_payload_service.dart';
-import '../cloud_sync/saf_backup_service.dart';
+import '../../core/theme/lua_theme.dart';
+import '../cloud_sync/google_drive_backup_service.dart';
+import '../cycle_engine/models/cycle_models.dart';
+import '../daily_logger/daily_logger_sheet.dart';
 import '../github_updater/github_updater_service.dart';
 import '../github_updater/update_sheet.dart';
-import '../../shared/widgets/incognito_text_field.dart';
+import 'widgets/cycle_ring_painter.dart';
 
-/// Pantalla base Hoy para v0.1 (cimiento operativo: estado del ciclo,
-/// registro rápido de periodo, respaldo cifrado manual vía SAF y OTA GitHub Releases).
-class HomeWheelScreen extends ConsumerWidget {
+/// Pantalla principal "Hoy" (v1.0) con anillo segmentado del ciclo,
+/// botón prominente de periodo con onda coral animada, confianza estadística,
+/// orientación de atrasos y tarjeta discreta de anticoncepción de emergencia.
+class HomeWheelScreen extends ConsumerStatefulWidget {
   const HomeWheelScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeWheelScreen> createState() => _HomeWheelScreenState();
+}
+
+class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _waveController;
+  bool _checkedOtaOnce = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _waveController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _silentOtaCheck());
+  }
+
+  Future<void> _silentOtaCheck() async {
+    if (_checkedOtaOnce) return;
+    _checkedOtaOnce = true;
+    try {
+      final updater = GithubUpdaterService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      );
+      final release = await updater.checkForUpdate(force: false);
+      if (release != null && mounted) {
+        showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          builder: (_) => UpdateSheet(release: release, updaterService: updater),
+        );
+      }
+    } catch (_) {
+      // Silencioso en modo avión o sin conexión
+    }
+  }
+
+  Future<void> _handlePeriodButton() async {
+    final periods = ref.read(confirmedPeriodsProvider).valueOrNull ?? const [];
+    final openPeriod = periods.cast<dynamic>().firstWhere(
+          (p) => p.fechaFin == null,
+          orElse: () => null,
+        );
+    final todayIso = LocalDateUtil.todayIso();
+
+    if (openPeriod != null) {
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Periodo en curso', style: Theme.of(ctx).textTheme.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  'Inició el ${LocalDateUtil.formatShortEs(openPeriod.fechaInicio as String)}.',
+                  style: Theme.of(ctx).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () => Navigator.pop(ctx, 'close_today'),
+                  icon: const Icon(Icons.check_circle_outline_rounded),
+                  label: const Text('Mi periodo terminó hoy'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.pop(ctx, 'log_flow'),
+                  icon: const Icon(Icons.water_drop_outlined),
+                  label: const Text('Registrar flujo o síntomas de hoy'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      if (choice == 'close_today') {
+        await ref.read(periodDomainServiceProvider).endPeriod(
+              periodId: openPeriod.idPeriodo as int,
+              endDateIso: todayIso,
+            );
+        _triggerSilentCriticalBackup();
+      } else if (choice == 'log_flow' && mounted) {
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (_) => DailyLoggerSheet(initialDateIso: todayIso),
+        );
+      }
+      return;
+    }
+
+    // Confirmar inicio de nuevo periodo hoy con onda coral animada
+    final reducedMotion =
+        ref.read(userProfileProvider).valueOrNull?.animacionesReducidas ?? false;
+    if (!reducedMotion) {
+      _waveController.forward(from: 0.0);
+    }
+    await ref.read(periodDomainServiceProvider).startPeriod(startDateIso: todayIso);
+    _triggerSilentCriticalBackup();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Periodo confirmado para hoy. Proyecciones recalculadas.'),
+        ),
+      );
+    }
+  }
+
+  void _triggerSilentCriticalBackup() {
+    final db = ref.read(appDatabaseProvider);
+    final keyMgr = ref.read(localKeyManagerProvider);
+    GoogleDriveBackupService(db: db, keyManager: keyMgr).runSilentBackgroundBackup();
+  }
+
+  @override
+  void dispose() {
+    _waveController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = ref.watch(userProfileProvider).valueOrNull;
     final analysis = ref.watch(cycleAnalysisProvider);
     final periods = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
+    final hasOpenPeriod = periods.any((p) => p.fechaFin == null);
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+
+    final today = analysis.todayStatus;
+    final currentWindow =
+        analysis.projectedCycles.isNotEmpty ? analysis.projectedCycles.first : null;
+    int? fertileStartDay;
+    int? fertileEndDay;
+    int? ovuDay;
+    if (currentWindow != null &&
+        currentWindow.fertileStartIso != null &&
+        currentWindow.fertileEndIso != null &&
+        currentWindow.ovulationIso != null) {
+      fertileStartDay = LocalDateUtil.daysBetween(
+            currentWindow.periodStartIso,
+            currentWindow.fertileStartIso!,
+          ) +
+          1;
+      fertileEndDay = LocalDateUtil.daysBetween(
+            currentWindow.periodStartIso,
+            currentWindow.fertileEndIso!,
+          ) +
+          1;
+      ovuDay = LocalDateUtil.daysBetween(
+            currentWindow.periodStartIso,
+            currentWindow.ovulationIso!,
+          ) +
+          1;
+    }
+
+    final greeting = (profile?.nombreApodo.trim().isNotEmpty ?? false)
+        ? 'Hola, ${profile!.nombreApodo.trim()}'
+        : 'Hoy en Lúa';
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Lúa'),
+        title: Text(greeting),
         actions: [
-          IconButton(
-            tooltip: 'Buscar actualizaciones',
-            icon: const Icon(Icons.system_update_rounded),
-            onPressed: () => _checkUpdatesManually(context, ref),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Chip(
+              avatar: const Icon(Icons.lock_outline_rounded, size: 16),
+              label: Text(
+                analysis.confidence.displayEs,
+                style: theme.textTheme.labelSmall,
+              ),
+            ),
           ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 100),
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(22),
-              child: Column(
-                children: [
-                  Text(
-                    LocalDateUtil.formatShortEs(analysis.todayStatus.dateIso),
-                    style: theme.textTheme.labelLarge,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    analysis.todayStatus.primaryTitle,
-                    style: theme.textTheme.headlineMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    analysis.todayStatus.subtitle,
-                    style: theme.textTheme.bodyMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 18),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      await ref
-                          .read(periodDomainServiceProvider)
-                          .startPeriod(startDateIso: LocalDateUtil.todayIso());
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Inicio de periodo registrado para hoy.'),
-                          ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.water_drop_rounded),
-                    label: const Text('Registrar periodo hoy'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Respaldo local cifrado (SAF)', style: theme.textTheme.titleMedium),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Protegido con cifrado de sobre AES-256-GCM, Argon2id y código de recuperación.',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
+          // Anillo interactivo central del ciclo
+          Center(
+            child: SizedBox(
+              width: 276,
+              height: 276,
+              child: AnimatedBuilder(
+                animation: _waveController,
+                builder: (context, child) {
+                  return CustomPaint(
+                    painter: CycleRingPainter(
+                      totalDays: analysis.estimatedCycleLength,
+                      activeDayIndex: today.cycleDayNumber ?? 1,
+                      periodLength: analysis.estimatedPeriodLength,
+                      fertileStartDay: fertileStartDay,
+                      fertileEndDay: fertileEndDay,
+                      ovulationDay: ovuDay,
+                      activeKind: today.kind,
+                      waveProgress: _waveController.value,
+                      isDark: isDark,
+                      hideFertility: UserGoalMode.fromDb(
+                        profile?.modoObjetivo ?? 'ciclo',
+                      ).hidesFertilityAndOvulation,
+                    ),
+                    child: child,
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(42),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => _exportSafDialog(context, ref),
-                          icon: const Icon(Icons.upload_file_rounded),
-                          label: const Text('Exportar'),
-                        ),
+                      Text(
+                        LocalDateUtil.formatDayMonthEs(today.dateIso),
+                        style: theme.textTheme.labelLarge,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => _importSafDialog(context, ref),
-                          icon: const Icon(Icons.download_rounded),
-                          label: const Text('Restaurar'),
-                        ),
+                      const SizedBox(height: 6),
+                      Text(
+                        today.primaryTitle,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineSmall,
                       ),
+                      const SizedBox(height: 6),
+                      if (today.probabilityLabel != PregnancyProbabilityLabel.oculta)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            'Probabilidad: ${today.probabilityLabel.displayEs}',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                      if (analysis.daysUntilNextPeriod != null &&
+                          today.kind != CycleDayKind.confirmedPeriod) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          analysis.daysUntilNextPeriod == 0
+                              ? 'Periodo previsto hoy'
+                              : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ],
                     ],
                   ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Periodos confirmados (${periods.length})',
-            style: theme.textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          for (final p in periods.reversed.take(6))
-            Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                leading: const Icon(Icons.water_drop_rounded),
-                title: Text(LocalDateUtil.formatShortEs(p.fechaInicio)),
-                subtitle: Text(
-                  p.fechaFin == null
-                      ? 'Periodo abierto'
-                      : 'Hasta ${LocalDateUtil.formatShortEs(p.fechaFin!)}',
                 ),
               ),
             ),
-        ],
-      ),
-    );
-  }
+          ),
 
-  Future<void> _checkUpdatesManually(BuildContext context, WidgetRef ref) async {
-    final updater = GithubUpdaterService(
-      biometricLockService: ref.read(biometricLockServiceProvider),
-    );
-    try {
-      final info = await updater.checkForUpdate(force: true);
-      if (!context.mounted) return;
-      if (info == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Ya tienes la versión más reciente de Lúa.')),
-        );
-        return;
-      }
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => UpdateSheet(release: info, updaterService: updater),
-      );
-    } catch (_) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No se pudo consultar GitHub Releases. Revisa tu conexión.'),
-        ),
-      );
-    }
-  }
+          const SizedBox(height: 12),
 
-  Future<void> _exportSafDialog(BuildContext context, WidgetRef ref) async {
-    final passCtrl = TextEditingController();
-    final recoveryCode = EnvelopeBackupCrypto.generateRecoveryCode();
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Exportar respaldo cifrado'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Si olvidas tu contraseña y pierdes el código de recuperación, no será posible abrir este respaldo.',
-            ),
-            const SizedBox(height: 12),
-            IncognitoTextField(
-              controller: passCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Contraseña de respaldo (mín. 6 caracteres)',
+          // Botón redondeado principal debajo del anillo
+          Center(
+            child: FilledButton.icon(
+              onPressed: _handlePeriodButton,
+              icon: Icon(
+                hasOpenPeriod ? Icons.edit_calendar_rounded : Icons.water_drop_rounded,
+              ),
+              label: Text(
+                hasOpenPeriod ? 'Editar fechas de periodo' : 'Registrar periodo',
               ),
             ),
+          ),
+
+          const SizedBox(height: 16),
+
+          // Tarjeta de contexto del día (separa "Sin pendientes" de "día seguro")
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Resumen de hoy', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  Text(today.subtitle, style: theme.textTheme.bodyLarge),
+                  const SizedBox(height: 6),
+                  Text(today.probabilityContext, style: theme.textTheme.bodyMedium),
+                  if (today.protectionNote != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(Icons.shield_outlined,
+                            size: 16, color: theme.colorScheme.primary),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            today.protectionNote!,
+                            style: theme.textTheme.labelLarge,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          if (analysis.suggestCloseOpenPeriod) ...[
             const SizedBox(height: 12),
-            const Text('Guarda tu código de recuperación en un lugar seguro:'),
-            const SizedBox(height: 4),
-            SelectableText(
-              recoveryCode,
-              style: const TextStyle(fontWeight: FontWeight.w700),
+            Card(
+              color: LuaColors.pregnancyPostpartum.surfaceTint,
+              child: ListTile(
+                leading: Icon(Icons.info_outline_rounded,
+                    color: LuaColors.pregnancyPostpartum.accessibleText),
+                title: const Text('¿Ya terminó tu periodo actual?'),
+                subtitle: const Text(
+                  'Superó tu duración habitual; puedes cerrarlo para mantener tus estadísticas precisas.',
+                ),
+                trailing: TextButton(
+                  onPressed: _handlePeriodButton,
+                  child: const Text('Cerrar'),
+                ),
+              ),
             ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Cifrar y guardar'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || passCtrl.text.trim().length < 6) return;
 
-    final db = ref.read(appDatabaseProvider);
-    final keyMgr = ref.read(localKeyManagerProvider);
-    final payload = await BackupPayloadService(db).exportLogicalPayload();
-    final dek = await keyMgr.getOrCreateBackupDek();
-    final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
-      logicalPayload: payload,
-      dek: dek,
-      backupPassword: passCtrl.text.trim(),
-      recoveryCode: recoveryCode,
-    );
-    final saf = SafBackupService(
-      biometricLockService: ref.read(biometricLockServiceProvider),
-    );
-    final uri = await saf.exportEncryptedBackup(
-      encryptedBytes: encrypted,
-      suggestedFileName: 'lua_${LocalDateUtil.todayIso()}.luabackup',
-    );
-    if (context.mounted && uri != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Respaldo cifrado guardado correctamente.')),
-      );
-    }
-  }
-
-  Future<void> _importSafDialog(BuildContext context, WidgetRef ref) async {
-    final saf = SafBackupService(
-      biometricLockService: ref.read(biometricLockServiceProvider),
-    );
-    final bytes = await saf.importEncryptedBackup();
-    if (bytes == null || !context.mounted) return;
-
-    final secretCtrl = TextEditingController();
-    var useRecovery = false;
-    final proceed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('Restaurar respaldo cifrado'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Usar código de recuperación'),
-                value: useRecovery,
-                onChanged: (v) => setState(() => useRecovery = v),
+          if (analysis.delayGuidanceMessage != null) ...[
+            const SizedBox(height: 12),
+            Card(
+              color: LuaColors.pregnancyPostpartum.background,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.schedule_rounded,
+                        color: LuaColors.pregnancyPostpartum.accessibleText),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Orientación sobre tu retraso',
+                              style: theme.textTheme.titleMedium),
+                          const SizedBox(height: 4),
+                          Text(analysis.delayGuidanceMessage!,
+                              style: theme.textTheme.bodyMedium),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              IncognitoTextField(
-                controller: secretCtrl,
-                obscureText: !useRecovery,
-                decoration: InputDecoration(
-                  labelText: useRecovery ? 'Código LUA-XXXX-...' : 'Contraseña de respaldo',
+            ),
+          ],
+
+          if (analysis.showEmergencyContraceptionCard &&
+              analysis.emergencyContraceptionReason != null) ...[
+            const SizedBox(height: 12),
+            Card(
+              color: LuaColors.menstrual.background,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.medical_information_rounded,
+                        color: LuaColors.menstrual.accessibleText),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Información sobre anticoncepción de emergencia',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: LuaColors.menstrual.accessibleText,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            analysis.emergencyContraceptionReason!,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: LuaColors.inkPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 12),
+
+          // Estadísticas rápidas del motor adaptativo
+          Row(
+            children: [
+              Expanded(
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Ciclo estimado', style: theme.textTheme.labelSmall),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${analysis.estimatedCycleLength} días',
+                          style: theme.textTheme.titleLarge,
+                        ),
+                        Text(
+                          'Variación ±${analysis.standardDeviationDays.toStringAsFixed(1)} d',
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Fase lútea', style: theme.textTheme.labelSmall),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${analysis.effectiveLutealLength} días',
+                          style: theme.textTheme.titleLarge,
+                        ),
+                        Text(
+                          analysis.lutealPersonalizedByBioSignals
+                              ? 'Ajustada con LH/TB'
+                              : 'Estándar clínico (14 d)',
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Restaurar'),
-            ),
-          ],
-        ),
+        ],
       ),
     );
-    if (proceed != true || secretCtrl.text.trim().isEmpty) return;
-
-    try {
-      final result = useRecovery
-          ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
-              encryptedBytes: bytes,
-              recoveryCode: secretCtrl.text.trim(),
-            )
-          : await EnvelopeBackupCrypto.decryptWithPassword(
-              encryptedBytes: bytes,
-              backupPassword: secretCtrl.text.trim(),
-            );
-      final db = ref.read(appDatabaseProvider);
-      await BackupPayloadService(db).importLogicalPayload(result.payload);
-      await ref.read(localKeyManagerProvider).saveBackupDek(result.dek);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Historial restaurado con éxito.')),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('No se pudo restaurar: $e')),
-        );
-      }
-    }
   }
 }

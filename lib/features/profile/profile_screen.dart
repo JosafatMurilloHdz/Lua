@@ -1,0 +1,837 @@
+import 'package:drift/drift.dart' hide Column;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/constants/app_config.dart';
+import '../../core/database/app_database.dart';
+import '../../core/database/database_provider.dart';
+import '../../core/security/envelope_backup_crypto.dart';
+import '../../core/security/reminder_alarm_service.dart';
+import '../../core/security/screen_security_service.dart';
+import '../../core/theme/lua_theme.dart';
+import '../../shared/widgets/incognito_text_field.dart';
+import '../cloud_sync/backup_payload_service.dart';
+import '../cloud_sync/google_drive_backup_service.dart';
+import '../cloud_sync/saf_backup_service.dart';
+import '../cycle_engine/models/cycle_models.dart';
+import '../github_updater/github_updater_service.dart';
+import '../github_updater/update_sheet.dart';
+
+/// Pestaña Perfil: privacidad, biometría, temas WCAG AA, métodos anticonceptivos,
+/// alarmas exactas persistentes, Google Drive appDataFolder + SAF, OTA y borrado total.
+class ProfileScreen extends ConsumerWidget {
+  const ProfileScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final profile = ref.watch(userProfileProvider).valueOrNull;
+    final reminders = ref.watch(remindersProvider).valueOrNull ?? const [];
+    final theme = Theme.of(context);
+
+    if (profile == null) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    final currentGoal = UserGoalMode.fromDb(profile.modoObjetivo);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Perfil y Privacidad')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+        children: [
+          // Identidad y objetivo actual
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Image.asset('assets/logo_lua.png', width: 48, height: 48),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              profile.nombreApodo.isEmpty
+                                  ? 'Usuaria de Lúa'
+                                  : profile.nombreApodo,
+                              style: theme.textTheme.titleLarge,
+                            ),
+                            Text(
+                              'Modo actual: ${_goalLabel(currentGoal)}',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<UserGoalMode>(
+                    value: currentGoal,
+                    decoration: const InputDecoration(
+                      labelText: 'Objetivo / modo clínico',
+                    ),
+                    items: UserGoalMode.values
+                        .map(
+                          (m) => DropdownMenuItem(
+                            value: m,
+                            child: Text(_goalLabel(m)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (next) async {
+                      if (next == null || next == currentGoal) return;
+                      await _switchGoalMode(context, ref, profile, currentGoal, next);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Apariencia y accesibilidad
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.palette_outlined),
+                  title: const Text('Tema visual'),
+                  subtitle: Text(_themeLabel(profile.temaVisual)),
+                  trailing: DropdownButton<String>(
+                    value: profile.temaVisual,
+                    underline: const SizedBox.shrink(),
+                    items: const [
+                      DropdownMenuItem(value: 'lua_clasico', child: Text('Lúa Clásico')),
+                      DropdownMenuItem(value: 'lavanda_serena', child: Text('Lavanda')),
+                      DropdownMenuItem(value: 'bosque_menta', child: Text('Menta')),
+                      DropdownMenuItem(value: 'modo_nocturno', child: Text('Nocturno')),
+                    ],
+                    onChanged: (v) async {
+                      if (v == null) return;
+                      await _updateProfile(
+                        ref,
+                        profile.id,
+                        PerfilUsuariaCompanion(temaVisual: Value(v)),
+                      );
+                    },
+                  ),
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.motion_photos_off_outlined),
+                  title: const Text('Modo animaciones reducidas'),
+                  subtitle: const Text('Ahorra batería y suaviza transiciones'),
+                  value: profile.animacionesReducidas,
+                  onChanged: (v) => _updateProfile(
+                    ref,
+                    profile.id,
+                    PerfilUsuariaCompanion(animacionesReducidas: Value(v)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Seguridad local (SQLCipher + Biometría + FLAG_SECURE)
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.fingerprint_rounded),
+                  title: const Text('Bloqueo biométrico o PIN'),
+                  subtitle: Text(
+                    'Tiempo de gracia al cambiar de app: ${profile.graciaBiometriaSegundos} s',
+                  ),
+                  value: profile.bloqueoBiometrico,
+                  onChanged: (v) async {
+                    final lockSvc = ref.read(biometricLockServiceProvider);
+                    if (v) {
+                      final supported = await lockSvc.isDeviceSupported();
+                      if (!supported && context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Configura primero huella o PIN en los ajustes de Android.',
+                            ),
+                          ),
+                        );
+                        return;
+                      }
+                    }
+                    await _updateProfile(
+                      ref,
+                      profile.id,
+                      PerfilUsuariaCompanion(bloqueoBiometrico: Value(v)),
+                    );
+                  },
+                ),
+                SwitchListTile(
+                  secondary: const Icon(Icons.screenshot_monitor_rounded),
+                  title: const Text('Protección de pantalla (FLAG_SECURE)'),
+                  subtitle: const Text('Impide capturas y oculta Lúa en apps recientes'),
+                  value: profile.pantallaSegura,
+                  onChanged: (v) async {
+                    await ScreenSecurityService.setFlagSecure(v);
+                    await _updateProfile(
+                      ref,
+                      profile.id,
+                      PerfilUsuariaCompanion(pantallaSegura: Value(v)),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Recordatorios discretos y alarmas exactas persistentes
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.notifications_active_outlined),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Recordatorios discretos y alarmas exactas',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Nuevo recordatorio',
+                        icon: const Icon(Icons.add_alarm_rounded),
+                        onPressed: () => _addReminderDialog(context, ref),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'Sobreviven a reinicios del teléfono y actualizaciones OTA. En pantalla bloqueada muestran el texto neutro que elijas.',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 10),
+                  if (reminders.isEmpty)
+                    OutlinedButton.icon(
+                      onPressed: () => _addReminderDialog(context, ref),
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Crear primer recordatorio'),
+                    )
+                  else
+                    for (final r in reminders)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('${_reminderTypeLabel(r.tipo)} · ${r.horaLocal}'),
+                        subtitle: Text('Texto discreto: "${r.textoDiscreto}"'),
+                        value: r.activo,
+                        onChanged: (v) async {
+                          final db = ref.read(appDatabaseProvider);
+                          await (db.update(db.recordatoriosProgramados)
+                                ..where((t) => t.id.equals(r.id)))
+                              .write(RecordatoriosProgramadosCompanion(activo: Value(v)));
+                          await ReminderAlarmService(
+                            biometricLockService: ref.read(biometricLockServiceProvider),
+                          ).syncFromDatabase(db);
+                        },
+                      ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Respaldos cifrados: Google Drive appDataFolder + SAF
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Respaldo cifrado (Google Drive y SAF)',
+                      style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Cifrado de sobre AES-256-GCM + Argon2id (64 MiB) + código de recuperación. Historial rotativo de 5 copias en appDataFolder.',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () => _connectAndConfigureDrive(context, ref),
+                        icon: const Icon(Icons.cloud_upload_outlined),
+                        label: const Text('Google Drive'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _exportSaf(context, ref),
+                        icon: const Icon(Icons.save_alt_rounded),
+                        label: const Text('Exportar SAF'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _importSaf(context, ref),
+                        icon: const Icon(Icons.restore_rounded),
+                        label: const Text('Restaurar SAF'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Actualizaciones in-app vía GitHub Releases
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.system_update_rounded),
+              title: const Text('Buscar actualizaciones de Lúa'),
+              subtitle: const Text('Directo desde GitHub Releases (${AppConfig.githubRepo})'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _checkUpdates(context, ref),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Aviso médico permanente
+          Card(
+            color: LuaColors.menstrual.background,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Aviso médico y límites de uso',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: LuaColors.menstrual.accessibleText,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Lúa es una herramienta personal de autoconocimiento, registro y orientación educativa. No constituye un método anticonceptivo certificado ni emite diagnósticos médicos. Ante dolor persistente o dudas reproductivas, acude a valoración ginecológica.',
+                    style: theme.textTheme.bodyMedium?.copyWith(color: LuaColors.inkPrimary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // Borrado total con doble confirmación
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: theme.colorScheme.error,
+              side: BorderSide(color: theme.colorScheme.error),
+            ),
+            onPressed: () => _doubleConfirmedWipe(context, ref),
+            icon: const Icon(Icons.delete_forever_rounded),
+            label: const Text('Borrar todos mis datos locales'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _updateProfile(
+    WidgetRef ref,
+    int id,
+    PerfilUsuariaCompanion companion,
+  ) async {
+    final db = ref.read(appDatabaseProvider);
+    await (db.update(db.perfilUsuaria)..where((t) => t.id.equals(id))).write(companion);
+  }
+
+  Future<void> _switchGoalMode(
+    BuildContext context,
+    WidgetRef ref,
+    PerfilUsuariaData profile,
+    UserGoalMode prev,
+    UserGoalMode next,
+  ) async {
+    final db = ref.read(appDatabaseProvider);
+    // Si sale de un anticonceptivo hormonal hacia ciclo natural, activar calibración de 3 ciclos
+    final leavingHormonal = prev.isHormonalSuppressed && !next.isHormonalSuppressed;
+    await _updateProfile(
+      ref,
+      profile.id,
+      PerfilUsuariaCompanion(
+        modoObjetivo: Value(next.toDb()),
+        fechaSalidaHormonal: leavingHormonal
+            ? Value(LocalDateUtil.todayIso())
+            : const Value.absent(),
+      ),
+    );
+
+    if (next == UserGoalMode.embarazo) {
+      final existing = await (db.select(db.seguimientoEmbarazo)
+            ..where((t) => t.etapa.equals('gestacion')))
+          .getSingleOrNull();
+      if (existing == null) {
+        await db.into(db.seguimientoEmbarazo).insert(
+              SeguimientoEmbarazoCompanion.insert(
+                fumReferencia: LocalDateUtil.addDays(LocalDateUtil.todayIso(), -35),
+                etapa: const Value('gestacion'),
+              ),
+            );
+      }
+    }
+
+    if (leavingHormonal && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Activamos calibración post-hormonal por 3 ciclos mientras tu ovulación se estabiliza.',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _addReminderDialog(BuildContext context, WidgetRef ref) async {
+    var tipo = 'anticonceptivo';
+    var time = const TimeOfDay(hour: 21, minute: 0);
+    final discreetCtrl = TextEditingController(text: 'Lúa: tienes una nota nueva');
+
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Nuevo recordatorio discreto'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                value: tipo,
+                decoration: const InputDecoration(labelText: 'Tipo'),
+                items: const [
+                  DropdownMenuItem(value: 'anticonceptivo', child: Text('Anticonceptivo')),
+                  DropdownMenuItem(value: 'periodo', child: Text('Inicio de periodo')),
+                  DropdownMenuItem(value: 'acido_folico', child: Text('Ácido fólico')),
+                  DropdownMenuItem(value: 'hierro', child: Text('Suplemento de hierro')),
+                  DropdownMenuItem(value: 'mamas', child: Text('Conocimiento de mamas (días 7–10)')),
+                ],
+                onChanged: (v) => setState(() => tipo = v ?? 'anticonceptivo'),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await showTimePicker(context: ctx, initialTime: time);
+                  if (picked != null) setState(() => time = picked);
+                },
+                icon: const Icon(Icons.access_time_rounded),
+                label: Text(
+                  'Hora: ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}',
+                ),
+              ),
+              const SizedBox(height: 12),
+              IncognitoTextField(
+                controller: discreetCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Texto en pantalla bloqueada',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (save != true) return;
+
+    final alarmSvc = ReminderAlarmService(
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    );
+    await alarmSvc.requestNotificationPermission();
+    final canExact = await alarmSvc.canScheduleExactAlarms();
+    if (!canExact && tipo == 'anticonceptivo' && context.mounted) {
+      await alarmSvc.openExactAlarmSettings();
+    }
+
+    final db = ref.read(appDatabaseProvider);
+    final hhmm =
+        '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+    await db.into(db.recordatoriosProgramados).insert(
+          RecordatoriosProgramadosCompanion.insert(
+            tipo: tipo,
+            horaLocal: hhmm,
+            textoDiscreto: Value(discreetCtrl.text.trim()),
+          ),
+        );
+    await alarmSvc.syncFromDatabase(db);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Recordatorio programado a las $hhmm.')),
+      );
+    }
+  }
+
+  Future<void> _connectAndConfigureDrive(BuildContext context, WidgetRef ref) async {
+    final drive = GoogleDriveBackupService(
+      db: ref.read(appDatabaseProvider),
+      keyManager: ref.read(localKeyManagerProvider),
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    );
+
+    final passCtrl = TextEditingController();
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Respaldo en Google Drive'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Se guardará en el espacio oculto appDataFolder cifrado de extremo a extremo. Si olvidas tu contraseña y tu código de recuperación no habrá forma técnica de abrir las copias.',
+            ),
+            const SizedBox(height: 12),
+            IncognitoTextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Contraseña de respaldo (mín. 6 caracteres)',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Vincular y respaldar'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || passCtrl.text.trim().length < 6) return;
+
+    try {
+      await drive.connectGoogleAccount();
+      final res = await drive.configureBackupPassphraseAndUpload(
+        backupPassword: passCtrl.text.trim(),
+      );
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Guarda tu código de recuperación'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                res.uploaded
+                    ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
+                    : 'Cifrado configurado localmente (conecta OAuth en Google Cloud para subir a Drive).',
+              ),
+              const SizedBox(height: 12),
+              SelectableText(
+                res.recoveryCode,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: res.recoveryCode));
+                Navigator.pop(ctx);
+              },
+              child: const Text('Copiar y cerrar'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo conectar Google Drive: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _exportSaf(BuildContext context, WidgetRef ref) async {
+    final passCtrl = TextEditingController();
+    final recovery = EnvelopeBackupCrypto.generateRecoveryCode();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Exportar archivo cifrado (.luabackup)'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            IncognitoTextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Contraseña (mín. 6 caracteres)'),
+            ),
+            const SizedBox(height: 12),
+            const Text('Código de recuperación (guárdalo fuera del celular):'),
+            const SizedBox(height: 4),
+            SelectableText(recovery, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Exportar')),
+        ],
+      ),
+    );
+    if (ok != true || passCtrl.text.trim().length < 6) return;
+
+    final db = ref.read(appDatabaseProvider);
+    final payload = await BackupPayloadService(db).exportLogicalPayload();
+    final dek = await ref.read(localKeyManagerProvider).getOrCreateBackupDek();
+    final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
+      logicalPayload: payload,
+      dek: dek,
+      backupPassword: passCtrl.text.trim(),
+      recoveryCode: recovery,
+    );
+    final uri = await SafBackupService(
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    ).exportEncryptedBackup(
+      encryptedBytes: encrypted,
+      suggestedFileName: 'lua_${LocalDateUtil.todayIso()}.luabackup',
+    );
+    if (context.mounted && uri != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Respaldo local cifrado guardado correctamente.')),
+      );
+    }
+  }
+
+  Future<void> _importSaf(BuildContext context, WidgetRef ref) async {
+    final bytes = await SafBackupService(
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    ).importEncryptedBackup();
+    if (bytes == null || !context.mounted) return;
+
+    final secretCtrl = TextEditingController();
+    var useRecovery = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('Restaurar respaldo .luabackup'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Usar código de recuperación'),
+                value: useRecovery,
+                onChanged: (v) => setState(() => useRecovery = v),
+              ),
+              IncognitoTextField(
+                controller: secretCtrl,
+                obscureText: !useRecovery,
+                decoration: InputDecoration(
+                  labelText: useRecovery ? 'Código LUA-XXXX-...' : 'Contraseña',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restaurar')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || secretCtrl.text.trim().isEmpty) return;
+
+    try {
+      final res = useRecovery
+          ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
+              encryptedBytes: bytes,
+              recoveryCode: secretCtrl.text.trim(),
+            )
+          : await EnvelopeBackupCrypto.decryptWithPassword(
+              encryptedBytes: bytes,
+              backupPassword: secretCtrl.text.trim(),
+            );
+      await BackupPayloadService(ref.read(appDatabaseProvider))
+          .importLogicalPayload(res.payload);
+      await ref.read(localKeyManagerProvider).saveBackupDek(res.dek);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Historial restaurado con éxito.')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al restaurar: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _checkUpdates(BuildContext context, WidgetRef ref) async {
+    final updater = GithubUpdaterService(
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    );
+    try {
+      final info = await updater.checkForUpdate(force: true);
+      if (!context.mounted) return;
+      if (info == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Tienes la última versión disponible de Lúa.')),
+        );
+        return;
+      }
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => UpdateSheet(release: info, updaterService: updater),
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sin conexión para comprobar actualizaciones.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _doubleConfirmedWipe(BuildContext context, WidgetRef ref) async {
+    final step1 = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿Borrar todos tus datos locales?'),
+        content: const Text(
+          'Esta acción eliminará todos tus periodos, síntomas, intimidad y ajustes guardados en este teléfono.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continuar'),
+          ),
+        ],
+      ),
+    );
+    if (step1 != true || !context.mounted) return;
+
+    final confirmCtrl = TextEditingController();
+    final step2 = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirmación final'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
+            const SizedBox(height: 10),
+            IncognitoTextField(
+              controller: confirmCtrl,
+              decoration: const InputDecoration(hintText: 'BORRAR'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, confirmCtrl.text.trim().toUpperCase() == 'BORRAR'),
+            child: const Text('Eliminar todo'),
+          ),
+        ],
+      ),
+    );
+    if (step2 != true) return;
+
+    final db = ref.read(appDatabaseProvider);
+    await db.wipeAllUserData();
+    await ref.read(localKeyManagerProvider).clearCloudAndBackupKeys();
+    await ReminderAlarmService().syncFromDatabase(db);
+    if (context.mounted) {
+      context.go('/onboarding');
+    }
+  }
+
+  String _goalLabel(UserGoalMode m) {
+    switch (m) {
+      case UserGoalMode.ciclo:
+        return 'Control del ciclo';
+      case UserGoalMode.fertilidad:
+        return 'Buscando embarazo';
+      case UserGoalMode.hormonalConPausa:
+        return 'Hormonal con pausa';
+      case UserGoalMode.hormonalContinuo:
+        return 'Hormonal continuo / inyectable';
+      case UserGoalMode.hormonalLargaDuracion:
+        return 'Implante / DIU hormonal';
+      case UserGoalMode.diuCobre:
+        return 'DIU de cobre';
+      case UserGoalMode.irregularSop:
+        return 'Ciclos irregulares / SOP';
+      case UserGoalMode.embarazo:
+        return 'Seguimiento de embarazo';
+      case UserGoalMode.posparto:
+        return 'Posparto y recuperación';
+    }
+  }
+
+  String _themeLabel(String code) {
+    switch (code) {
+      case 'lavanda_serena':
+        return 'Lavanda Serena';
+      case 'bosque_menta':
+        return 'Bosque Menta';
+      case 'modo_nocturno':
+        return 'Modo Nocturno';
+      default:
+        return 'Lúa Clásico (dinámico por fase)';
+    }
+  }
+
+  String _reminderTypeLabel(String type) {
+    switch (type) {
+      case 'anticonceptivo':
+        return 'Anticonceptivo';
+      case 'periodo':
+        return 'Periodo';
+      case 'acido_folico':
+        return 'Ácido fólico';
+      case 'hierro':
+        return 'Hierro';
+      case 'mamas':
+        return 'Conocimiento de mamas';
+      default:
+        return 'Recordatorio';
+    }
+  }
+}

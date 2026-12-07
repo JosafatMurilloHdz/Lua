@@ -508,5 +508,88 @@ void main() {
       );
       expect(summary.suggestCloseOpenPeriod, isTrue);
     });
+
+    test('27. Dispositivo hormonal de larga duración (implante/DIU hormonal) muestra renovación y oculta fertilidad', () {
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: const [],
+          goalMode: UserGoalMode.hormonalLargaDuracion,
+          contraceptive: const ContraceptiveSettingsInput(
+            method: 'implante',
+            startDateIso: '2024-03-10',
+            renewalDateIso: '2027-03-10',
+          ),
+        ),
+      );
+      expect(summary.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
+      expect(summary.todayStatus.subtitle, contains('2027'));
+    });
+
+    test('28. Método de barrera (preservativo) muestra relación protegida sin inventar porcentajes', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-11',
+          periods: periods,
+          intimacyEvents: const [
+            IntimacySignalRecord(dateIso: '2026-02-11', protectionType: 'barrera'),
+          ],
+        ),
+      );
+      expect(summary.todayStatus.protectionNote, contains('protegida'));
+      expect(summary.showEmergencyContraceptionCard, isFalse);
+    });
+
+    test('29. Ciclo sin periodos registrados arranca con estado Sin pendientes hoy', () {
+      final summary = engine.analyze(
+        const CycleEngineInput(todayIso: '2026-03-10', periods: []),
+      );
+      expect(summary.todayStatus.primaryTitle, 'Sin pendientes hoy');
+      expect(summary.todayStatus.isQuietNoPendingDay, isTrue);
+    });
+
+    test('30. Calibración post-hormonal finaliza automáticamente al registrar 3 periodos naturales', () {
+      final periods = buildPeriods(['2026-02-01', '2026-03-01', '2026-03-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-04-10',
+          periods: periods,
+          hormonalExitDateIso: '2026-01-20',
+        ),
+      );
+      expect(summary.postHormonalCalibrationActive, isFalse);
+      expect(summary.projectedCycles.first.ovulationIso, isNotNull);
+    });
+
+    test('31. Prueba LH positiva extiende ventana fértil y reajusta ovulación al día siguiente', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-15',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-02-15', lhResult: 'positivo'),
+          ],
+        ),
+      );
+      expect(summary.fertileWindowExtendedByBioSignal, isTrue);
+      expect(summary.projectedCycles.first.ovulationIso, '2026-02-16');
+    });
+
+    test('32. Manchado intermenstrual aislado (spotting) no altera los periodos confirmados', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-14',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-02-14', isSpotting: true, bleedingIntensity: 1),
+          ],
+        ),
+      );
+      expect(summary.todayStatus.kind, isNot(CycleDayKind.confirmedPeriod));
+      expect(summary.estimatedCycleLength, 28);
+    });
   });
 }
