@@ -63,11 +63,17 @@ class HealthAlertsDetector {
     final sorted = [...periods]
       ..sort((a, b) => LocalDateUtil.compare(a.startDateIso, b.startDateIso));
 
-    // 1. Ciclos repetidamente muy cortos (< 21 días) o largos (> 35 días) en últimos 6 ciclos
+    // Ventana clínica reciente (~6 ciclos / 180 días) para patrones crónicos
+    final cutoff180 = LocalDateUtil.addDays(todayIso, -180);
+
+    // 1. Ciclos repetidamente muy cortos (< 21 días) o largos (> 35 días) en últimos 6 ciclos recientes
     final recentLengths = <int>[];
     for (var i = 1; i < sorted.length; i++) {
-      final diff =
-          LocalDateUtil.daysBetween(sorted[i - 1].startDateIso, sorted[i].startDateIso);
+      final prev = sorted[i - 1];
+      final curr = sorted[i];
+      if (prev.isAtypical || curr.isAtypical) continue;
+      if (LocalDateUtil.compare(curr.startDateIso, cutoff180) < 0) continue;
+      final diff = LocalDateUtil.daysBetween(prev.startDateIso, curr.startDateIso);
       if (diff >= 10 && diff <= 120) recentLengths.add(diff);
     }
     final lastSix = recentLengths.length > 6
@@ -90,9 +96,6 @@ class HealthAlertsDetector {
         ),
       );
     }
-
-    // Ventana clínica reciente (~6 ciclos / 180 días) para patrones crónicos
-    final cutoff180 = LocalDateUtil.addDays(todayIso, -180);
 
     // 2. Dolor incapacitante (8-10) + dolor pélvico fuera de la regla o dispareunia -> endometriosis
     final recentSymptoms = symptoms.where(

@@ -171,7 +171,7 @@ class GynecologicalPdfService {
               cellStyle: const pw.TextStyle(fontSize: 10),
               data: topSymptoms
                   .take(10)
-                  .map((e) => [e.key.replaceAll('_', ' '), '${e.value} veces'])
+                  .map((e) => [_humanSymptomLabel(e.key), '${e.value} veces'])
                   .toList(),
             ),
 
@@ -219,8 +219,57 @@ class GynecologicalPdfService {
     return pdf.save();
   }
 
+  /// Elimina cualquier PDF temporal sin cifrar que haya quedado tanto en `pdf_exports/`
+  /// como en la carpeta de caché interna de `share_plus/` (Android).
+  static Future<void> cleanupResidualPdfs() async {
+    try {
+      final cacheDir = await getTemporaryDirectory();
+      for (final folder in const ['pdf_exports', 'share_plus']) {
+        final dir = Directory(p.join(cacheDir.path, folder));
+        if (!await dir.exists()) continue;
+        await for (final entity in dir.list()) {
+          if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
+            await entity.delete();
+          }
+        }
+      }
+    } catch (_) {
+      // Limpieza no crítica en entornos sin filesystem temporal
+    }
+  }
+
+  static String _humanSymptomLabel(String code) {
+    const labels = <String, String>{
+      'colicos': 'Cólicos',
+      'dolor_cabeza': 'Dolor de cabeza',
+      'migrana': 'Migraña',
+      'sensibilidad_mamaria': 'Sensibilidad mamaria',
+      'hinchazon': 'Hinchazón',
+      'fatiga': 'Fatiga',
+      'acne': 'Acné',
+      'dolor_espalda': 'Dolor de espalda',
+      'nauseas': 'Náuseas',
+      'coagulos_grandes': 'Coágulos grandes',
+      'dolor_fuera_regla': 'Dolor pélvico fuera de regla',
+      'dispareunia': 'Molestias en relaciones (dispareunia)',
+      'sangrado_cada_hora': 'Sangrado muy abundante cada hora',
+      'dolor_unilateral': 'Dolor pélvico agudo unilateral',
+      'sangrado_postcoital': 'Sangrado tras relaciones',
+      'fiebre': 'Fiebre',
+      'ardor_orinar': 'Ardor al orinar',
+      'feliz': 'Ánimo: Feliz',
+      'tranquila': 'Ánimo: Tranquila',
+      'sensible': 'Ánimo: Sensible',
+      'irritable': 'Ánimo: Irritable',
+      'ansiosa': 'Ánimo: Ansiosa',
+      'triste': 'Ánimo: Triste',
+      'con_energia': 'Ánimo: Con energía',
+    };
+    return labels[code] ?? code.replaceAll('_', ' ');
+  }
+
   /// Genera el PDF desde la base local, abre la hoja de compartir y elimina el archivo
-  /// temporal de la caché en cuanto se cierra el diálogo de envío.
+  /// temporal (incluida la copia de caché de `share_plus`) apenas se cierra el diálogo.
   Future<void> exportAndShareFromDatabase({
     required AppDatabase db,
     required CycleAnalysisSummary analysis,
@@ -295,10 +344,12 @@ class GynecologicalPdfService {
         subject: 'Informe Ginecológico — Lúa ($monthsRange meses)',
       );
     } finally {
-      // Garantía obligatoria: eliminar de inmediato la copia sin cifrar de la caché
+      biometricLockService?.finishInternalOsIntent();
+      // Garantía obligatoria: eliminar de inmediato las copias sin cifrar en caché
       if (await tempFile.exists()) {
         await tempFile.delete();
       }
+      await cleanupResidualPdfs();
     }
   }
 }

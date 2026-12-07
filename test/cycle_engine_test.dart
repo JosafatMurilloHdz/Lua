@@ -683,5 +683,85 @@ void main() {
       );
       expect(summary.ovulationLikelyConfirmedByBbt, isFalse);
     });
+
+    test('36. Embarazo semana 0 (< 7 días) usa texto humano y fechas previas a FUM no muestran gestación', () {
+      const input = CycleEngineInput(
+        todayIso: '2026-03-04',
+        periods: [],
+        goalMode: UserGoalMode.embarazo,
+        pregnancy: PregnancyInput(lmpDateIso: '2026-03-01', stage: 'gestacion'),
+      );
+      final summary = engine.analyze(input);
+      expect(summary.todayStatus.primaryTitle, 'Inicio de embarazo (< 1 semana)');
+
+      final beforeLmp = engine.evaluateDateForInput(input, '2026-02-20');
+      expect(beforeLmp.kind, isNot(CycleDayKind.pregnancy));
+    });
+
+    test('37. BBT detecta ascenso exacto de +0.2 °C (IEEE-754) e ignora lecturas de fiebre (>= 37.9 °C)', () {
+      final periods = buildPeriods(['2026-03-01']);
+      final exactTwoTenths = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-18',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-03-10', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-11', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-12', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-15', basalTempC: 36.4),
+            BiologicalSignalRecord(dateIso: '2026-03-16', basalTempC: 36.4),
+            BiologicalSignalRecord(dateIso: '2026-03-17', basalTempC: 36.4),
+          ],
+        ),
+      );
+      expect(exactTwoTenths.ovulationLikelyConfirmedByBbt, isTrue);
+
+      final feverOnly = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-18',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-03-10', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-11', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-12', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-15', basalTempC: 38.5),
+            BiologicalSignalRecord(dateIso: '2026-03-16', basalTempC: 38.7),
+            BiologicalSignalRecord(dateIso: '2026-03-17', basalTempC: 38.6),
+          ],
+        ),
+      );
+      expect(feverOnly.ovulationLikelyConfirmedByBbt, isFalse);
+    });
+
+    test('38. Hormonal con pausa sin configuración explícita no cae en Dispositivo de larga duración', () {
+      final summary = engine.analyze(
+        const CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: [],
+          goalMode: UserGoalMode.hormonalConPausa,
+          contraceptive: null,
+        ),
+      );
+      expect(summary.todayStatus.primaryTitle, isNot(contains('larga duración')));
+      expect(summary.todayStatus.kind, CycleDayKind.hormonalActive);
+    });
+
+    test('39. Pico de LH desplaza la ovulación y mantiene alineado el siguiente periodo esperado', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      // Ciclo esperado normal: 2026-01-29 + 28d = 2026-02-26.
+      // LH positivo en día 18 (2026-02-15) -> ovulación 2026-02-16 -> siguiente periodo 2026-03-02.
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-28',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-02-15', lhResult: 'positivo'),
+          ],
+        ),
+      );
+      expect(summary.projectedCycles[1].periodStartIso, '2026-03-02');
+      expect(summary.todayStatus.kind, isNot(CycleDayKind.delay));
+      expect(summary.daysUntilNextPeriod, 2);
+    });
   });
 }

@@ -8,6 +8,8 @@ import 'package:lua_ciclo/features/health_alerts/gynecological_pdf_service.dart'
 import 'package:lua_ciclo/features/health_alerts/health_alerts_detector.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('Catálogo visual de fluidos (PLAN_MAESTRO_LUA.md §5)', () {
     test('Contiene los 12 tipos exactos de fluidos y sangrados con SVG válido', () {
       expect(kFluidsCatalog.length, 12);
@@ -129,6 +131,22 @@ void main() {
         todayIso: '2026-03-12',
       );
       expect(alerts, isEmpty);
+    });
+
+    test('Regla 1 ignora ciclos marcados como atípicos y ciclos antiguos fuera de los últimos 180 días', () {
+      final alerts = detector.evaluate(
+        periods: const [
+          ConfirmedPeriodRecord(id: 1, startDateIso: '2025-01-01', endDateIso: '2025-01-05'),
+          ConfirmedPeriodRecord(id: 2, startDateIso: '2025-02-20', endDateIso: '2025-02-24'), // antiguo (50d)
+          ConfirmedPeriodRecord(id: 3, startDateIso: '2025-04-10', endDateIso: '2025-04-14'), // antiguo (49d)
+          ConfirmedPeriodRecord(id: 4, startDateIso: '2025-12-01', endDateIso: '2025-12-05', isAtypical: true),
+          ConfirmedPeriodRecord(id: 5, startDateIso: '2026-01-20', endDateIso: '2026-01-24', isAtypical: true),
+        ],
+        symptoms: const [],
+        fluids: const [],
+        todayIso: '2026-03-12',
+      );
+      expect(alerts.any((a) => a.id == 'irregular_cycles_sop_thyroid'), isFalse);
     });
   });
 
