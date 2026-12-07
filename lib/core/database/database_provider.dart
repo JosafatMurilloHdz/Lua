@@ -1,0 +1,330 @@
+import 'package:drift/drift.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../features/cycle_engine/cycle_engine.dart';
+import '../../features/cycle_engine/models/cycle_models.dart';
+import '../constants/app_config.dart';
+import '../security/biometric_lock_service.dart';
+import '../security/local_key_manager.dart';
+import 'app_database.dart';
+
+/// Proveedor raíz de la base de datos cifrada (inyectado al arrancar en main.dart).
+final appDatabaseProvider = Provider<AppDatabase>((ref) {
+  throw UnimplementedError('appDatabaseProvider debe sobreescribirse en ProviderScope.');
+});
+
+final localKeyManagerProvider = Provider<LocalKeyManager>((ref) => LocalKeyManager());
+
+final biometricLockServiceProvider =
+    Provider<BiometricLockService>((ref) => BiometricLockService());
+
+final cycleEngineProvider = Provider<CycleEngine>((ref) => CycleEngine());
+
+final periodDomainServiceProvider = Provider<PeriodDomainService>((ref) {
+  return PeriodDomainService(ref.watch(appDatabaseProvider));
+});
+
+/// Stream del perfil actual de la usuaria.
+final userProfileProvider = StreamProvider<PerfilUsuariaData>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.select(db.perfilUsuaria).watchSingle();
+});
+
+final confirmedPeriodsProvider = StreamProvider<List<PeriodosConfirmado>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.periodosConfirmados)
+        ..orderBy([(t) => OrderingTerm.asc(t.fechaInicio)]))
+      .watch();
+});
+
+final dailyLogsProvider = StreamProvider<List<RegistrosDiario>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.registrosDiarios)..orderBy([(t) => OrderingTerm.desc(t.fecha)]))
+      .watch();
+});
+
+final fluidsProvider = StreamProvider<List<FluidosRegistrado>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.select(db.fluidosRegistrados).watch();
+});
+
+final intimacyEventsProvider = StreamProvider<List<EventosIntimidadData>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.select(db.eventosIntimidad).watch();
+});
+
+final symptomsProvider = StreamProvider<List<SintomasYAnomalia>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.select(db.sintomasYAnomalias).watch();
+});
+
+final activePregnancyProvider = StreamProvider<SeguimientoEmbarazoData?>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.seguimientoEmbarazo)
+        ..where((t) => t.etapa.isNotValue('perdida_archivada'))
+        ..orderBy([(t) => OrderingTerm.desc(t.idEmbarazo)])
+        ..limit(1))
+      .watchSingleOrNull();
+});
+
+final activeContraceptiveProvider = StreamProvider<ConfiguracionAnticonceptivoData?>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.configuracionAnticonceptivo)
+        ..where((t) => t.activo.equals(true))
+        ..orderBy([(t) => OrderingTerm.desc(t.id)])
+        ..limit(1))
+      .watchSingleOrNull();
+});
+
+final remindersProvider = StreamProvider<List<RecordatoriosProgramado>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.select(db.recordatoriosProgramados).watch();
+});
+
+/// Construye el estado de entrada del motor clínico en vivo a partir de hechos persistidos.
+final cycleEngineInputProvider = Provider<CycleEngineInput>((ref) {
+  final profile = ref.watch(userProfileProvider).valueOrNull;
+  final periods = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
+  final dailyLogs = ref.watch(dailyLogsProvider).valueOrNull ?? const [];
+  final fluids = ref.watch(fluidsProvider).valueOrNull ?? const [];
+  final intimacy = ref.watch(intimacyEventsProvider).valueOrNull ?? const [];
+  final pregnancy = ref.watch(activePregnancyProvider).valueOrNull;
+  final contraceptive = ref.watch(activeContraceptiveProvider).valueOrNull;
+
+  final fluidByDate = <String, FluidosRegistrado>{};
+  for (final f in fluids) {
+    fluidByDate[f.fecha] = f;
+  }
+
+  final logByDate = <String, RegistrosDiario>{};
+  for (final d in dailyLogs) {
+    logByDate[d.fecha] = d;
+  }
+
+  final allBioDates = {...fluidByDate.keys, ...logByDate.keys};
+  final bioSignals = allBioDates.map((date) {
+    final log = logByDate[date];
+    final fluid = fluidByDate[date];
+    return BiologicalSignalRecord(
+      dateIso: date,
+      fluidCategory: fluid?.categoriaFluido,
+      lhResult: log?.testLhResultado,
+      basalTempC: log?.temperaturaBasal,
+      isSpotting: log?.esSpotting ?? false,
+      bleedingIntensity: log?.intensidadSangrado ?? 0,
+    );
+  }).toList();
+
+  return CycleEngineInput(
+    todayIso: LocalDateUtil.todayIso(),
+    goalMode: UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo'),
+    baseCycleLength: profile?.duracionCicloBase ?? 28,
+    basePeriodLength: profile?.duracionSangradoBase ?? 5,
+    baseLutealLength: profile?.faseLuteaBase ?? 14,
+    hormonalExitDateIso: profile?.fechaSalidaHormonal,
+    periods: periods
+        .map(
+          (p) => ConfirmedPeriodRecord(
+            id: p.idPeriodo,
+            startDateIso: p.fechaInicio,
+            endDateIso: p.fechaFin,
+            isAtypical: p.esCicloAtipico,
+          ),
+        )
+        .toList(),
+    biologicalSignals: bioSignals,
+    intimacyEvents: intimacy
+        .map(
+          (e) => IntimacySignalRecord(
+            dateIso: e.fecha,
+            protectionType: e.tipoProteccion,
+            missedContraceptive: e.olvidoAnticonceptivo,
+          ),
+        )
+        .toList(),
+    contraceptive: contraceptive == null
+        ? null
+        : ContraceptiveSettingsInput(
+            method: contraceptive.metodo,
+            startDateIso: contraceptive.fechaInicio,
+            activeDays: contraceptive.diasActivos,
+            pauseDays: contraceptive.diasPausa,
+            missedWindowHours: contraceptive.ventanaOlvidoHoras,
+            renewalDateIso: contraceptive.fechaRenovacion,
+            active: contraceptive.activo,
+          ),
+    pregnancy: pregnancy == null
+        ? null
+        : PregnancyInput(
+            lmpDateIso: pregnancy.fumReferencia,
+            stage: pregnancy.etapa,
+            eddOverrideIso: pregnancy.fechaProbablePartoOverride,
+            stageEndDateIso: pregnancy.fechaFinEtapa,
+            breastfeedingActive: pregnancy.lactanciaActiva,
+          ),
+  );
+});
+
+/// Análisis clínico completo calculado al vuelo (nunca persistido en SQLite).
+final cycleAnalysisProvider = Provider<CycleAnalysisSummary>((ref) {
+  final engine = ref.watch(cycleEngineProvider);
+  final input = ref.watch(cycleEngineInputProvider);
+  return engine.analyze(input);
+});
+
+/// Servicio único de dominio que coordina `periodos_confirmados` y `registros_diarios`
+/// garantizando una única fuente de verdad sin desincronizaciones.
+class PeriodDomainService {
+  PeriodDomainService(this._db);
+
+  final AppDatabase _db;
+
+  /// Inicia un nuevo periodo confirmado (cierra automáticamente cualquier periodo abierto anterior
+  /// si la nueva fecha está separada por más de 10 días, manejando adelantos sin fricción).
+  Future<int> startPeriod({
+    required String startDateIso,
+    String? endDateIso,
+    int bleedingIntensity = 2,
+    String bleedingType = 'rojo_brillante',
+    bool isAtypical = false,
+  }) async {
+    final nowUtc = DateTime.now().toUtc().toIso8601String();
+    return _db.transaction(() async {
+      final existing = await (_db.select(_db.periodosConfirmados)
+            ..orderBy([(t) => OrderingTerm.asc(t.fechaInicio)]))
+          .get();
+
+      for (final p in existing) {
+        if (p.fechaInicio == startDateIso) {
+          await (_db.update(_db.periodosConfirmados)
+                ..where((t) => t.idPeriodo.equals(p.idPeriodo)))
+              .write(
+            PeriodosConfirmadosCompanion(
+              fechaFin: Value(endDateIso ?? p.fechaFin),
+              esCicloAtipico: Value(isAtypical),
+              actualizadoEn: Value(nowUtc),
+            ),
+          );
+          await _syncDailyBleedingFact(
+            dateIso: startDateIso,
+            intensity: bleedingIntensity,
+            isSpotting: false,
+            bleedingType: bleedingType,
+          );
+          return p.idPeriodo;
+        }
+
+        // Si había un periodo anterior abierto sin cerrar, cerrarlo de forma limpia
+        if (p.fechaFin == null && LocalDateUtil.compare(p.fechaInicio, startDateIso) < 0) {
+          final gap = LocalDateUtil.daysBetween(p.fechaInicio, startDateIso);
+          if (gap > 10) {
+            final autoEnd = LocalDateUtil.addDays(p.fechaInicio, 4);
+            await (_db.update(_db.periodosConfirmados)
+                  ..where((t) => t.idPeriodo.equals(p.idPeriodo)))
+                .write(
+              PeriodosConfirmadosCompanion(
+                fechaFin: Value(autoEnd),
+                actualizadoEn: Value(nowUtc),
+              ),
+            );
+          }
+        }
+      }
+
+      final newId = await _db.into(_db.periodosConfirmados).insert(
+            PeriodosConfirmadosCompanion.insert(
+              fechaInicio: startDateIso,
+              fechaFin: Value(endDateIso),
+              esCicloAtipico: Value(isAtypical),
+              actualizadoEn: nowUtc,
+            ),
+          );
+
+      await _syncDailyBleedingFact(
+        dateIso: startDateIso,
+        intensity: bleedingIntensity,
+        isSpotting: false,
+        bleedingType: bleedingType,
+      );
+      return newId;
+    });
+  }
+
+  /// Cierra un periodo abierto en la fecha indicada.
+  Future<void> endPeriod({
+    required int periodId,
+    required String endDateIso,
+  }) async {
+    final nowUtc = DateTime.now().toUtc().toIso8601String();
+    await (_db.update(_db.periodosConfirmados)
+          ..where((t) => t.idPeriodo.equals(periodId)))
+        .write(
+      PeriodosConfirmadosCompanion(
+        fechaFin: Value(endDateIso),
+        actualizadoEn: Value(nowUtc),
+      ),
+    );
+  }
+
+  /// Registra sangrado diario o manchado (spotting) respetando la separación clínica.
+  Future<void> logDailyBleeding({
+    required String dateIso,
+    required int intensity, // 0 a 4
+    required bool isSpotting,
+    required String bleedingType,
+    bool startPeriodIfFlow = false,
+  }) async {
+    await _db.transaction(() async {
+      await _syncDailyBleedingFact(
+        dateIso: dateIso,
+        intensity: intensity,
+        isSpotting: isSpotting,
+        bleedingType: bleedingType,
+      );
+
+      if (!isSpotting && intensity > 0 && startPeriodIfFlow) {
+        final periods = await (_db.select(_db.periodosConfirmados)
+              ..orderBy([(t) => OrderingTerm.desc(t.fechaInicio)]))
+            .get();
+        final active = periods.cast<PeriodosConfirmado?>().firstWhere(
+              (p) =>
+                  p != null &&
+                  LocalDateUtil.compare(dateIso, p.fechaInicio) >= 0 &&
+                  LocalDateUtil.daysBetween(p.fechaInicio, dateIso) <= 9,
+              orElse: () => null,
+            );
+        if (active == null) {
+          await startPeriod(
+            startDateIso: dateIso,
+            bleedingIntensity: intensity,
+            bleedingType: bleedingType,
+          );
+        }
+      }
+    });
+  }
+
+  Future<void> deletePeriod(int periodId) async {
+    await (_db.delete(_db.periodosConfirmados)
+          ..where((t) => t.idPeriodo.equals(periodId)))
+        .go();
+  }
+
+  Future<void> _syncDailyBleedingFact({
+    required String dateIso,
+    required int intensity,
+    required bool isSpotting,
+    required String bleedingType,
+  }) async {
+    final nowUtc = DateTime.now().toUtc().toIso8601String();
+    await _db.into(_db.registrosDiarios).insertOnConflictUpdate(
+          RegistrosDiariosCompanion(
+            fecha: Value(dateIso),
+            intensidadSangrado: Value(intensity.clamp(0, 4)),
+            esSpotting: Value(isSpotting),
+            tipoSangrado: Value(bleedingType),
+            actualizadoEn: Value(nowUtc),
+          ),
+        );
+  }
+}

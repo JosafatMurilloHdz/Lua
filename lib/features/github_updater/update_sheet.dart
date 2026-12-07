@@ -1,0 +1,152 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+
+import 'github_updater_service.dart';
+
+/// Hoja amigable para anunciar, descargar (con progreso + SHA-256) e instalar actualizaciones OTA.
+class UpdateSheet extends StatefulWidget {
+  const UpdateSheet({
+    super.key,
+    required this.release,
+    required this.updaterService,
+  });
+
+  final ReleaseUpdateInfo release;
+  final GithubUpdaterService updaterService;
+
+  @override
+  State<UpdateSheet> createState() => _UpdateSheetState();
+}
+
+class _UpdateSheetState extends State<UpdateSheet> {
+  bool _downloading = false;
+  double _progress = 0.0;
+  String? _statusMessage;
+  String? _error;
+  CancelToken? _cancelToken;
+
+  Future<void> _startUpdate() async {
+    setState(() {
+      _downloading = true;
+      _error = null;
+      _progress = 0.0;
+      _statusMessage = 'Verificando permiso de instalación...';
+    });
+
+    try {
+      final canInstall = await widget.updaterService.canRequestPackageInstalls();
+      if (!canInstall) {
+        setState(() {
+          _downloading = false;
+          _statusMessage =
+              'Activa "Permitir actualizaciones desde Lúa" en los ajustes de Android y vuelve a pulsar Actualizar.';
+        });
+        await widget.updaterService.openUnknownSourcesSettings();
+        return;
+      }
+
+      _cancelToken = CancelToken();
+      setState(() => _statusMessage = 'Descargando versión ${widget.release.version}...');
+
+      final apkFile = await widget.updaterService.downloadAndVerifyApk(
+        release: widget.release,
+        cancelToken: _cancelToken,
+        onProgress: (p) {
+          if (mounted) {
+            setState(() => _progress = p);
+          }
+        },
+      );
+
+      if (!mounted) return;
+      setState(() => _statusMessage = 'Integridad SHA-256 confirmada. Abriendo instalador...');
+      await widget.updaterService.launchNativeInstaller(apkFile);
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _error = 'No se pudo completar la actualización: $e';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelToken?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.system_update_alt_rounded, color: theme.colorScheme.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    '¡Hay una mejora lista para Lúa! (v${widget.release.version})',
+                    style: theme.textTheme.titleLarge,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              widget.release.changelog,
+              style: theme.textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Tamaño aproximado: ${widget.release.sizeMb.toStringAsFixed(1)} MB · Conserva todos tus datos cifrados.',
+              style: theme.textTheme.bodyMedium,
+            ),
+            if (_statusMessage != null) ...[
+              const SizedBox(height: 16),
+              Text(_statusMessage!, style: theme.textTheme.labelLarge),
+            ],
+            if (_downloading) ...[
+              const SizedBox(height: 10),
+              LinearProgressIndicator(value: _progress > 0 ? _progress : null),
+              const SizedBox(height: 6),
+              Text('${(_progress * 100).round()} %', style: theme.textTheme.bodyMedium),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _downloading ? null : () => Navigator.of(context).pop(),
+                    child: const Text('Más tarde'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: _downloading ? null : _startUpdate,
+                    child: const Text('Actualizar ahora'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

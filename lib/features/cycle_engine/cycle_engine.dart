@@ -1,0 +1,931 @@
+import 'dart:math';
+
+import '../../core/constants/app_config.dart';
+import 'models/cycle_models.dart';
+
+/// Motor clínico adaptativo en Dart puro (sin dependencias de Flutter ni de Drift).
+/// Implementa todas las reglas descritas en PLAN_MAESTRO_LUA.md §3.
+class CycleEngine {
+  static const int minValidCycleLength = 15;
+  static const int maxValidCycleLength = 90;
+
+  /// Analiza el historial de hechos confirmados y devuelve el estado de hoy
+  /// más las proyecciones hasta un máximo de 3 meses hacia adelante.
+  CycleAnalysisSummary analyze(CycleEngineInput input) {
+    final sortedPeriods = [...input.periods]
+      ..sort((a, b) => LocalDateUtil.compare(a.startDateIso, b.startDateIso));
+
+    // 1. Calcular duraciones reales de ciclos válidos y aplicar filtro de atípicos/outliers.
+    final rawCycleLengths = _computeRawCycleLengths(sortedPeriods);
+    final filteredCycleLengths = _filterStatisticalOutliers(rawCycleLengths);
+
+    final estimatedCycleLength = _computeEwmaCycleLength(
+      filteredCycleLengths,
+      fallback: input.baseCycleLength.clamp(21, 45),
+    );
+    final estimatedPeriodLength = _computeAveragePeriodLength(
+      sortedPeriods,
+      fallback: input.basePeriodLength.clamp(2, 10),
+    );
+
+    final stdDev = _computeStdDev(filteredCycleLengths);
+
+    // 2. Verificar calibración post-hormonal (3 ciclos tras suspender método hormonal).
+    final postHormonalActive = _isPostHormonalCalibrationActive(
+      input.hormonalExitDateIso,
+      sortedPeriods,
+      input.goalMode,
+    );
+
+    // 3. Personalizar fase lútea SOLO si hay señales LH o temperatura basal en ciclos pasados.
+    final lutealResult = _computeLutealLength(
+      sortedPeriods: sortedPeriods,
+      signals: input.biologicalSignals,
+      defaultLuteal: input.baseLutealLength.clamp(10, 16),
+    );
+    final effectiveLuteal = lutealResult.days;
+
+    // 4. Determinar nivel de confianza.
+    final confidence = _determineConfidence(
+      goalMode: input.goalMode,
+      stdDev: stdDev,
+      validCount: filteredCycleLengths.length,
+      postHormonalActive: postHormonalActive,
+    );
+
+    // 5. Detectar si el último periodo sigue abierto más allá de lo habitual.
+    final latestPeriod = sortedPeriods.isNotEmpty ? sortedPeriods.last : null;
+    final suggestCloseOpenPeriod = latestPeriod != null &&
+        latestPeriod.endDateIso == null &&
+        LocalDateUtil.daysBetween(latestPeriod.startDateIso, input.todayIso) >=
+            estimatedPeriodLength + 2;
+
+    // 6. Detectar señales biológicas en el ciclo actual (flujo fértil, LH positivo, ascenso BBT 3 mañanas).
+    final currentCycleStart = latestPeriod?.startDateIso;
+    final currentCycleSignals = currentCycleStart == null
+        ? const <BiologicalSignalRecord>[]
+        : input.biologicalSignals
+            .where((s) => LocalDateUtil.compare(s.dateIso, currentCycleStart) >= 0)
+            .toList();
+
+    final bbtConfirmed = _detectSustainedBbtRise(currentCycleSignals);
+
+    // 7. Construir ventanas del ciclo actual y hasta 3 meses futuros (máx. 90-95 días).
+    final projectedCycles = _buildProjections(
+      input: input,
+      sortedPeriods: sortedPeriods,
+      estimatedCycleLength: estimatedCycleLength,
+      estimatedPeriodLength: estimatedPeriodLength,
+      effectiveLuteal: effectiveLuteal,
+      stdDev: stdDev,
+      currentCycleSignals: currentCycleSignals,
+      postHormonalActive: postHormonalActive,
+    );
+
+    final fertileExtended = _wasFertileWindowExtended(
+      input: input,
+      currentCycleSignals: currentCycleSignals,
+      currentCycleWindow: projectedCycles.isNotEmpty ? projectedCycles.first : null,
+    );
+
+    // 8. Evaluar el día de hoy.
+    final todayStatus = evaluateDate(
+      dateIso: input.todayIso,
+      input: input,
+      sortedPeriods: sortedPeriods,
+      projectedCycles: projectedCycles,
+      estimatedCycleLength: estimatedCycleLength,
+      estimatedPeriodLength: estimatedPeriodLength,
+      effectiveLuteal: effectiveLuteal,
+      postHormonalActive: postHormonalActive,
+    );
+
+    // 9. Calcular guía ante retraso (si aplica).
+    final delayGuidance = _buildDelayGuidance(
+      todayStatus: todayStatus,
+      input: input,
+      projectedCycles: projectedCycles,
+    );
+
+    // 10. Evaluar tarjeta discreta de anticoncepción de emergencia.
+    final ecCheck = _evaluateEmergencyContraception(
+      input: input,
+      projectedCycles: projectedCycles,
+    );
+
+    // 11. Días hasta el siguiente periodo estimado.
+    int? daysUntilNext;
+    if (!input.goalMode.hidesFertilityAndOvulation ||
+        input.goalMode == UserGoalMode.hormonalConPausa ||
+        input.goalMode == UserGoalMode.irregularSop) {
+      for (final cycle in projectedCycles) {
+        if (!cycle.isConfirmedPeriod) {
+          final diff = LocalDateUtil.daysBetween(input.todayIso, cycle.periodStartIso);
+          if (diff >= 0) {
+            daysUntilNext = diff;
+            break;
+          }
+        }
+      }
+    }
+
+    return CycleAnalysisSummary(
+      todayStatus: todayStatus,
+      estimatedCycleLength: estimatedCycleLength,
+      estimatedPeriodLength: estimatedPeriodLength,
+      effectiveLutealLength: effectiveLuteal,
+      lutealPersonalizedByBioSignals: lutealResult.personalized,
+      standardDeviationDays: stdDev,
+      confidence: confidence,
+      validCycleLengths: filteredCycleLengths,
+      projectedCycles: projectedCycles,
+      ovulationLikelyConfirmedByBbt: bbtConfirmed,
+      fertileWindowExtendedByBioSignal: fertileExtended,
+      showEmergencyContraceptionCard: ecCheck.show,
+      emergencyContraceptionReason: ecCheck.reason,
+      delayGuidanceMessage: delayGuidance,
+      postHormonalCalibrationActive: postHormonalActive,
+      suggestCloseOpenPeriod: suggestCloseOpenPeriod,
+      daysUntilNextPeriod: daysUntilNext,
+    );
+  }
+
+  /// Evalúa una fecha específica (pasada, hoy o futura) para el calendario o el anillo táctil.
+  DayCycleStatus evaluateDateForInput(CycleEngineInput input, String targetDateIso) {
+    final summary = analyze(input);
+    final sortedPeriods = [...input.periods]
+      ..sort((a, b) => LocalDateUtil.compare(a.startDateIso, b.startDateIso));
+    final postHormonalActive = summary.postHormonalCalibrationActive;
+    return evaluateDate(
+      dateIso: targetDateIso,
+      input: input,
+      sortedPeriods: sortedPeriods,
+      projectedCycles: summary.projectedCycles,
+      estimatedCycleLength: summary.estimatedCycleLength,
+      estimatedPeriodLength: summary.estimatedPeriodLength,
+      effectiveLuteal: summary.effectiveLutealLength,
+      postHormonalActive: postHormonalActive,
+    );
+  }
+
+  DayCycleStatus evaluateDate({
+    required String dateIso,
+    required CycleEngineInput input,
+    required List<ConfirmedPeriodRecord> sortedPeriods,
+    required List<ProjectedCycleWindow> projectedCycles,
+    required int estimatedCycleLength,
+    required int estimatedPeriodLength,
+    required int effectiveLuteal,
+    required bool postHormonalActive,
+  }) {
+    // A. Modo Embarazo activo (excluye pérdida archivada)
+    if (input.goalMode == UserGoalMode.embarazo &&
+        input.pregnancy != null &&
+        input.pregnancy!.stage == 'gestacion') {
+      final daysGestation =
+          LocalDateUtil.daysBetween(input.pregnancy!.lmpDateIso, dateIso).clamp(0, 294);
+      final week = (daysGestation ~/ 7) + 1;
+      final rem = daysGestation % 7;
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: CycleDayKind.pregnancy,
+        cycleDayNumber: daysGestation + 1,
+        primaryTitle: 'Semana $week de embarazo',
+        subtitle: '$week semanas y $rem días de gestación',
+        probabilityLabel: PregnancyProbabilityLabel.oculta,
+        probabilityContext: 'Seguimiento activo de embarazo.',
+        isQuietNoPendingDay: false,
+        pregnancyWeek: week,
+        pregnancyDayRemainder: rem,
+      );
+    }
+
+    // B. Modo Posparto activo
+    if (input.goalMode == UserGoalMode.posparto) {
+      final refDate = input.pregnancy?.stageEndDateIso ??
+          input.pregnancy?.lmpDateIso ??
+          input.todayIso;
+      final daysPostpartum = LocalDateUtil.daysBetween(refDate, dateIso).clamp(0, 365);
+      final weeks = (daysPostpartum ~/ 7) + 1;
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: CycleDayKind.postpartum,
+        cycleDayNumber: daysPostpartum + 1,
+        primaryTitle: 'Posparto · Semana $weeks',
+        subtitle: input.pregnancy?.breastfeedingActive == true
+            ? 'Recuperación y lactancia. Recuerda: la primera ovulación ocurre antes del primer periodo.'
+            : 'Recuperación integral posparto.',
+        probabilityLabel: PregnancyProbabilityLabel.oculta,
+        probabilityContext: 'En posparto la ovulación puede regresar antes del primer sangrado.',
+        isQuietNoPendingDay: false,
+      );
+    }
+
+    // C. Periodo confirmado por la usuaria (siempre prevalece sobre cualquier estimación)
+    for (final p in sortedPeriods) {
+      final effectiveEnd = p.endDateIso ??
+          (LocalDateUtil.compare(dateIso, input.todayIso) <= 0
+              ? input.todayIso
+              : LocalDateUtil.addDays(p.startDateIso, estimatedPeriodLength - 1));
+      if (LocalDateUtil.isBetweenInclusive(dateIso, p.startDateIso, effectiveEnd)) {
+        final periodDay = LocalDateUtil.daysBetween(p.startDateIso, dateIso) + 1;
+        final prob = _probabilityForMenstrualDay(
+          goalMode: input.goalMode,
+          estimatedCycleLength: estimatedCycleLength,
+        );
+        return DayCycleStatus(
+          dateIso: dateIso,
+          kind: CycleDayKind.confirmedPeriod,
+          cycleDayNumber: periodDay,
+          primaryTitle: 'Periodo: Día $periodDay',
+          subtitle: p.endDateIso == null
+              ? 'Sangrado activo confirmado'
+              : 'Periodo confirmado (${LocalDateUtil.formatDayMonthEs(p.startDateIso)})',
+          probabilityLabel: prob,
+          probabilityContext: input.goalMode.isHormonalSuppressed
+              ? 'Sangrado por deprivación o manchado registrado.'
+              : 'Probabilidad muy reducida, aunque en ciclos cortos la ventana fértil puede acercarse al final del sangrado.',
+          isQuietNoPendingDay: false,
+          protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+        );
+      }
+    }
+
+    // D. Modos anticonceptivos hormonales (ocultan ovulación, ventana fértil y probabilidad cíclica)
+    if (input.goalMode.isHormonalSuppressed) {
+      return _evaluateHormonalModeDay(dateIso: dateIso, input: input);
+    }
+
+    // E. Modo irregular / SOP (oculta ventana fértil por calendario; conserva síntomas y bio-señales)
+    if (input.goalMode == UserGoalMode.irregularSop) {
+      final cycleDay = _cycleDayFromLatestPeriod(sortedPeriods, dateIso);
+      final bioSignal = _signalForDate(dateIso, input.biologicalSignals);
+      final hasFertileBio =
+          bioSignal != null && (bioSignal.isFertileMucus || bioSignal.isPositiveLh);
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: hasFertileBio ? CycleDayKind.fertileWindow : CycleDayKind.calmFollicular,
+        cycleDayNumber: cycleDay,
+        primaryTitle: hasFertileBio
+            ? 'Señal biológica fértil registrada'
+            : 'Sin pendientes hoy',
+        subtitle: hasFertileBio
+            ? 'Flujo fértil o prueba LH positiva registrada en modo SOP.'
+            : 'Modo SOP activo: ventana fértil por calendario oculta para evitar estimaciones engañosas.',
+        probabilityLabel: hasFertileBio
+            ? PregnancyProbabilityLabel.alta
+            : PregnancyProbabilityLabel.oculta,
+        probabilityContext:
+            'En ciclos muy irregulares o SOP la fertilidad se orienta por moco cervical y pruebas LH, no por calendario.',
+        isQuietNoPendingDay: !hasFertileBio,
+        protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+      );
+    }
+
+    // F. Si no hay ningún periodo registrado todavía
+    if (sortedPeriods.isEmpty) {
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: CycleDayKind.calmFollicular,
+        cycleDayNumber: null,
+        primaryTitle: 'Sin pendientes hoy',
+        subtitle: 'Registra tu último periodo para activar las predicciones personalizadas.',
+        probabilityLabel: PregnancyProbabilityLabel.baja,
+        probabilityContext:
+            'Un día sin pendientes no equivale a un día seguro anticonceptivo.',
+        isQuietNoPendingDay: true,
+      );
+    }
+
+    // G. Retraso real (NUNCA inicia el periodo automáticamente al llegar la fecha esperada)
+    final latestStart = sortedPeriods.last.startDateIso;
+    final expectedNextStart = LocalDateUtil.addDays(latestStart, estimatedCycleLength);
+    if (LocalDateUtil.compare(dateIso, input.todayIso) == 0 &&
+        LocalDateUtil.compare(input.todayIso, expectedNextStart) >= 0) {
+      final delayDays = LocalDateUtil.daysBetween(expectedNextStart, input.todayIso) + 1;
+      final cycleDay = LocalDateUtil.daysBetween(latestStart, dateIso) + 1;
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: CycleDayKind.delay,
+        cycleDayNumber: cycleDay,
+        delayDays: delayDays,
+        primaryTitle: 'Día $delayDays de retraso',
+        subtitle: delayDays <= 4
+            ? 'Una variación de 1 a 4 días es habitual en el ciclo.'
+            : 'Esperando confirmación real de tu periodo.',
+        probabilityLabel: PregnancyProbabilityLabel.muyBaja,
+        probabilityContext:
+            'Fuera de ventana estimada; sin confirmación biológica de ovulación no equivale a un día seguro.',
+        isQuietNoPendingDay: false,
+        protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+      );
+    }
+
+    // H. Proyecciones futuras (máximo 3 meses) y ciclo actual
+    final cycleDay = _cycleDayFromLatestPeriod(sortedPeriods, dateIso);
+
+    for (final window in projectedCycles) {
+      final monthsAhead =
+          (LocalDateUtil.daysBetween(input.todayIso, dateIso) / 30.0).floor().clamp(0, 3);
+
+      // Periodo futuro estimado (solo fechas estrictamente posteriores a hoy)
+      if (!window.isConfirmedPeriod &&
+          LocalDateUtil.compare(dateIso, input.todayIso) > 0 &&
+          LocalDateUtil.isBetweenInclusive(
+              dateIso, window.periodStartIso, window.periodEndIso)) {
+        final dayOfEstimated = LocalDateUtil.daysBetween(window.periodStartIso, dateIso) + 1;
+        return DayCycleStatus(
+          dateIso: dateIso,
+          kind: CycleDayKind.estimatedPeriod,
+          cycleDayNumber: dayOfEstimated,
+          primaryTitle: 'Periodo estimado: Día $dayOfEstimated',
+          subtitle: postHormonalActive
+              ? 'Referencia flexible durante calibración post-hormonal'
+              : 'Proyección orientativa del ciclo',
+          probabilityLabel: PregnancyProbabilityLabel.muyBaja,
+          probabilityContext:
+              'Probabilidad muy reducida, aunque en ciclos cortos la ventana fértil puede acercarse al final del sangrado.',
+          isQuietNoPendingDay: false,
+          isProjectedMonthFaded: monthsAhead >= 2,
+          projectionMonthOffset: monthsAhead,
+        );
+      }
+
+      // Día estimado de ovulación (si no estamos en calibración post-hormonal)
+      if (!postHormonalActive && window.ovulationIso != null && dateIso == window.ovulationIso) {
+        return DayCycleStatus(
+          dateIso: dateIso,
+          kind: CycleDayKind.estimatedOvulation,
+          cycleDayNumber: cycleDay,
+          primaryTitle: 'Ovulación estimada',
+          subtitle: 'Día pico de fertilidad del ciclo',
+          probabilityLabel: PregnancyProbabilityLabel.maxima,
+          probabilityContext:
+              'Días pico de mayor probabilidad biológica de embarazo dentro del ciclo.',
+          isQuietNoPendingDay: false,
+          protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+          projectionMonthOffset: monthsAhead,
+        );
+      }
+
+      // Ventana fértil completa (5 días previos + ovulación + 1 día después, o ensanchada)
+      if (!postHormonalActive &&
+          window.fertileStartIso != null &&
+          window.fertileEndIso != null &&
+          LocalDateUtil.isBetweenInclusive(
+              dateIso, window.fertileStartIso!, window.fertileEndIso!)) {
+        final diffToOvu = window.ovulationIso != null
+            ? LocalDateUtil.daysBetween(dateIso, window.ovulationIso!)
+            : 0;
+        final probInfo = _probabilityInsideFertileWindow(diffToOvu);
+        return DayCycleStatus(
+          dateIso: dateIso,
+          kind: CycleDayKind.fertileWindow,
+          cycleDayNumber: cycleDay,
+          primaryTitle: 'Día fértil · Probabilidad ${probInfo.label.displayEs.toLowerCase()}',
+          subtitle: 'Ventana reproductiva estimada',
+          probabilityLabel: probInfo.label,
+          probabilityContext: probInfo.context,
+          isQuietNoPendingDay: false,
+          protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+          projectionMonthOffset: monthsAhead,
+        );
+      }
+    }
+
+    // I. Días tranquilos fuera de menstruación y ventana fértil ("Sin pendientes hoy")
+    final isAfterCurrentOvulation = projectedCycles.isNotEmpty &&
+        projectedCycles.first.ovulationIso != null &&
+        LocalDateUtil.compare(dateIso, projectedCycles.first.ovulationIso!) > 0;
+
+    final probLabel = isAfterCurrentOvulation
+        ? PregnancyProbabilityLabel.muyBaja
+        : PregnancyProbabilityLabel.baja;
+    final probContext = isAfterCurrentOvulation
+        ? 'Fuera de ventana estimada; sin confirmación biológica de ovulación no equivale a un día seguro.'
+        : 'Fuera de la ventana fértil estimada, con margen de precaución ante posibles adelantos de ovulación.';
+
+    return DayCycleStatus(
+      dateIso: dateIso,
+      kind: isAfterCurrentOvulation ? CycleDayKind.calmLuteal : CycleDayKind.calmFollicular,
+      cycleDayNumber: cycleDay,
+      primaryTitle: 'Sin pendientes hoy',
+      subtitle: postHormonalActive
+          ? 'Calibración post-hormonal activa (primeros 3 ciclos).'
+          : 'Sin eventos ni avisos pendientes · Un día sin pendientes no es un día seguro.',
+      probabilityLabel: probLabel,
+      probabilityContext: probContext,
+      isQuietNoPendingDay: true,
+      protectionNote: _intimacyProtectionNoteForDate(dateIso, input),
+    );
+  }
+
+  DayCycleStatus _evaluateHormonalModeDay({
+    required String dateIso,
+    required CycleEngineInput input,
+  }) {
+    final config = input.contraceptive;
+    if (input.goalMode == UserGoalMode.hormonalConPausa && config != null) {
+      final totalPack = (config.activeDays + config.pauseDays).clamp(1, 365);
+      final offset = LocalDateUtil.daysBetween(config.startDateIso, dateIso);
+      final dayInPack = ((offset % totalPack) + totalPack) % totalPack + 1;
+      final isPause = dayInPack > config.activeDays;
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: isPause ? CycleDayKind.hormonalPause : CycleDayKind.hormonalActive,
+        cycleDayNumber: dayInPack,
+        primaryTitle: isPause
+            ? 'Semana de pausa · Día ${dayInPack - config.activeDays}'
+            : 'Toma activa · Día $dayInPack de ${config.activeDays}',
+        subtitle: isPause
+            ? 'Posible sangrado por deprivación. Ovulación inhibida por tu método.'
+            : 'Sigue tu recordatorio puntual de ${config.method.replaceAll('_', ' ')}.',
+        probabilityLabel: PregnancyProbabilityLabel.oculta,
+        probabilityContext: 'Anticonceptivo hormonal activo: etiquetas de fertilidad ocultas.',
+        isQuietNoPendingDay: !isPause,
+        protectionNote: 'Protección heredada de tu método hormonal.',
+      );
+    }
+
+    if (input.goalMode == UserGoalMode.hormonalContinuo) {
+      final hours = config?.missedWindowHours ?? 3;
+      return DayCycleStatus(
+        dateIso: dateIso,
+        kind: CycleDayKind.hormonalActive,
+        cycleDayNumber: null,
+        primaryTitle: 'Método continuo activo',
+        subtitle: 'Tolerancia horaria de $hours h. Registra manchados si aparecen.',
+        probabilityLabel: PregnancyProbabilityLabel.oculta,
+        probabilityContext: 'Anticonceptivo hormonal continuo activo.',
+        isQuietNoPendingDay: true,
+        protectionNote: 'Protección heredada de tu método continuo.',
+      );
+    }
+
+    // Dispositivo hormonal de larga duración (implante / DIU hormonal)
+    final renewal = config?.renewalDateIso;
+    return DayCycleStatus(
+      dateIso: dateIso,
+      kind: CycleDayKind.hormonalActive,
+      cycleDayNumber: null,
+      primaryTitle: 'Dispositivo de larga duración',
+      subtitle: renewal != null
+          ? 'Renovación prevista: ${LocalDateUtil.formatShortEs(renewal)}. Registra manchados o síntomas.'
+          : 'Seguimiento de manchados irregulares y síntomas.',
+      probabilityLabel: PregnancyProbabilityLabel.oculta,
+      probabilityContext: 'Anticonceptivo hormonal de larga duración activo.',
+      isQuietNoPendingDay: true,
+      protectionNote: 'Protección heredada de tu dispositivo hormonal.',
+    );
+  }
+
+  List<int> _computeRawCycleLengths(List<ConfirmedPeriodRecord> sortedPeriods) {
+    final lengths = <int>[];
+    for (var i = 1; i < sortedPeriods.length; i++) {
+      final prev = sortedPeriods[i - 1];
+      final curr = sortedPeriods[i];
+      if (prev.isAtypical || curr.isAtypical) continue;
+      final diff = LocalDateUtil.daysBetween(prev.startDateIso, curr.startDateIso);
+      if (diff >= minValidCycleLength && diff <= maxValidCycleLength) {
+        lengths.add(diff);
+      }
+    }
+    // Últimos 12 ciclos válidos
+    if (lengths.length > 12) {
+      return lengths.sublist(lengths.length - 12);
+    }
+    return lengths;
+  }
+
+  /// Filtra únicamente un valor extremo aislado (ej. un solo ciclo de 45 días tras una
+  /// enfermedad entre ciclos estables). Si existen múltiples ciclos desviados, refleja
+  /// variabilidad real sostenida y no se descartan.
+  List<int> _filterStatisticalOutliers(List<int> lengths) {
+    if (lengths.length < 4) return lengths;
+    final sorted = [...lengths]..sort();
+    final median = sorted[sorted.length ~/ 2].toDouble();
+
+    final outlierIndices = <int>[];
+    for (var i = 0; i < lengths.length; i++) {
+      if ((lengths[i] - median).abs() > 8.0) {
+        outlierIndices.add(i);
+      }
+    }
+
+    // Solo filtrar si hay un único valor aislado extremo (<= 1 en ciclos recientes)
+    // y el resto de ciclos son razonablemente consistentes (stdDev <= 4.0).
+    if (outlierIndices.length == 1) {
+      final withoutOutlier = <int>[];
+      for (var i = 0; i < lengths.length; i++) {
+        if (i != outlierIndices.first) withoutOutlier.add(lengths[i]);
+      }
+      if (_computeStdDev(withoutOutlier) <= 4.0) {
+        return withoutOutlier;
+      }
+    }
+    return lengths;
+  }
+
+  /// Media móvil exponencial ponderada (los últimos 3 ciclos pesan más que los antiguos).
+  int _computeEwmaCycleLength(List<int> validLengths, {required int fallback}) {
+    if (validLengths.isEmpty) return fallback;
+    if (validLengths.length == 1) return validLengths.first.clamp(21, 45);
+
+    const alpha = 0.42; // Da mayor peso a los 3 ciclos más recientes
+    double ewma = validLengths.first.toDouble();
+    for (var i = 1; i < validLengths.length; i++) {
+      ewma = alpha * validLengths[i] + (1 - alpha) * ewma;
+    }
+    return ewma.round().clamp(21, 45);
+  }
+
+  int _computeAveragePeriodLength(
+    List<ConfirmedPeriodRecord> sortedPeriods, {
+    required int fallback,
+  }) {
+    final closedDurations = <int>[];
+    for (final p in sortedPeriods) {
+      if (p.endDateIso != null) {
+        final d = LocalDateUtil.daysBetween(p.startDateIso, p.endDateIso!) + 1;
+        if (d >= 1 && d <= 14) closedDurations.add(d);
+      }
+    }
+    if (closedDurations.isEmpty) return fallback;
+    final recent = closedDurations.length > 6
+        ? closedDurations.sublist(closedDurations.length - 6)
+        : closedDurations;
+    final sum = recent.fold<int>(0, (a, b) => a + b);
+    return (sum / recent.length).round().clamp(2, 10);
+  }
+
+  double _computeStdDev(List<int> values) {
+    if (values.length < 2) return 0.0;
+    final mean = values.fold<int>(0, (a, b) => a + b) / values.length;
+    final variance =
+        values.fold<double>(0.0, (acc, v) => acc + pow(v - mean, 2)) / values.length;
+    return sqrt(variance);
+  }
+
+  bool _isPostHormonalCalibrationActive(
+    String? exitDateIso,
+    List<ConfirmedPeriodRecord> sortedPeriods,
+    UserGoalMode goalMode,
+  ) {
+    if (exitDateIso == null || exitDateIso.isEmpty) return false;
+    if (goalMode.isHormonalSuppressed ||
+        goalMode == UserGoalMode.embarazo ||
+        goalMode == UserGoalMode.posparto) {
+      return false;
+    }
+    final naturalPeriodsAfterExit = sortedPeriods
+        .where((p) => LocalDateUtil.compare(p.startDateIso, exitDateIso) >= 0)
+        .length;
+    return naturalPeriodsAfterExit < 3;
+  }
+
+  ({int days, bool personalized}) _computeLutealLength({
+    required List<ConfirmedPeriodRecord> sortedPeriods,
+    required List<BiologicalSignalRecord> signals,
+    required int defaultLuteal,
+  }) {
+    if (sortedPeriods.length < 2 || signals.isEmpty) {
+      return (days: defaultLuteal, personalized: false);
+    }
+
+    final observedLutealLengths = <int>[];
+    for (var i = 0; i < sortedPeriods.length - 1; i++) {
+      final cycleStart = sortedPeriods[i].startDateIso;
+      final nextStart = sortedPeriods[i + 1].startDateIso;
+      final lhPositives = signals
+          .where((s) =>
+              s.isPositiveLh &&
+              LocalDateUtil.compare(s.dateIso, cycleStart) >= 0 &&
+              LocalDateUtil.compare(s.dateIso, nextStart) < 0)
+          .toList()
+        ..sort((a, b) => LocalDateUtil.compare(a.dateIso, b.dateIso));
+
+      if (lhPositives.isNotEmpty) {
+        // La ovulación ocurre aprox. 1 día después del primer pico LH
+        final estimatedOvu = LocalDateUtil.addDays(lhPositives.first.dateIso, 1);
+        final luteal = LocalDateUtil.daysBetween(estimatedOvu, nextStart);
+        if (luteal >= 10 && luteal <= 17) {
+          observedLutealLengths.add(luteal);
+        }
+      }
+    }
+
+    if (observedLutealLengths.length < 2) {
+      return (days: defaultLuteal, personalized: false);
+    }
+    final avg =
+        (observedLutealLengths.fold<int>(0, (a, b) => a + b) / observedLutealLengths.length)
+            .round()
+            .clamp(10, 16);
+    return (days: avg, personalized: true);
+  }
+
+  ConfidenceLevel _determineConfidence({
+    required UserGoalMode goalMode,
+    required double stdDev,
+    required int validCount,
+    required bool postHormonalActive,
+  }) {
+    if (goalMode.hidesFertilityAndOvulation) return ConfidenceLevel.noAplica;
+    if (postHormonalActive) return ConfidenceLevel.calibracionPostHormonal;
+    if (stdDev > 7.0) return ConfidenceLevel.margenAmplio;
+    if (validCount >= 3 && stdDev <= 3.0) return ConfidenceLevel.alta;
+    return ConfidenceLevel.moderada;
+  }
+
+  /// Detecta ascenso sostenido de temperatura basal de 0.2 °C a 0.5 °C durante 3 mañanas seguidas.
+  bool _detectSustainedBbtRise(List<BiologicalSignalRecord> cycleSignals) {
+    final temps = cycleSignals.where((s) => s.basalTempC != null).toList()
+      ..sort((a, b) => LocalDateUtil.compare(a.dateIso, b.dateIso));
+    if (temps.length < 6) return false;
+
+    for (var i = 3; i <= temps.length - 3; i++) {
+      final baselineSlice = temps.sublist(max(0, i - 6), i);
+      final baseline =
+          baselineSlice.fold<double>(0.0, (acc, s) => acc + s.basalTempC!) /
+              baselineSlice.length;
+      final t1 = temps[i].basalTempC!;
+      final t2 = temps[i + 1].basalTempC!;
+      final t3 = temps[i + 2].basalTempC!;
+      if ((t1 - baseline) >= 0.2 && (t2 - baseline) >= 0.2 && (t3 - baseline) >= 0.2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  List<ProjectedCycleWindow> _buildProjections({
+    required CycleEngineInput input,
+    required List<ConfirmedPeriodRecord> sortedPeriods,
+    required int estimatedCycleLength,
+    required int estimatedPeriodLength,
+    required int effectiveLuteal,
+    required double stdDev,
+    required List<BiologicalSignalRecord> currentCycleSignals,
+    required bool postHormonalActive,
+  }) {
+    if (sortedPeriods.isEmpty) return const [];
+
+    final maxHorizonIso =
+        LocalDateUtil.addDays(input.todayIso, AppConfig.maxProjectionMonths * 31);
+    final hideFertility = input.goalMode.hidesFertilityAndOvulation || postHormonalActive;
+    final extraMargin = stdDev > 7.0 ? 2 : 0; // Ensancha ventana cuando variabilidad > 7 días
+
+    final results = <ProjectedCycleWindow>[];
+    final latest = sortedPeriods.last;
+
+    // Ciclo 0 (ciclo actual)
+    var baseStart = latest.startDateIso;
+    var ovuDayIndex = (estimatedCycleLength - effectiveLuteal).clamp(8, estimatedCycleLength - 8);
+    var currentOvuIso = LocalDateUtil.addDays(baseStart, ovuDayIndex - 1);
+    var currentFertileStart = LocalDateUtil.addDays(currentOvuIso, -(5 + extraMargin));
+    var currentFertileEnd = LocalDateUtil.addDays(currentOvuIso, 1 + extraMargin);
+
+    // Corrección prudente por señales biológicas reales (NUNCA cierra prematuramente la ventana)
+    if (!hideFertility) {
+      for (final signal in currentCycleSignals) {
+        if (signal.isFertileMucus || signal.isPositiveLh) {
+          if (LocalDateUtil.compare(signal.dateIso, currentFertileStart) < 0) {
+            currentFertileStart = signal.dateIso;
+          }
+          final bioEnd = LocalDateUtil.addDays(signal.dateIso, signal.isPositiveLh ? 2 : 1);
+          if (LocalDateUtil.compare(bioEnd, currentFertileEnd) > 0) {
+            currentFertileEnd = bioEnd;
+          }
+          if (signal.isPositiveLh) {
+            currentOvuIso = LocalDateUtil.addDays(signal.dateIso, 1);
+          }
+        }
+      }
+    }
+
+    results.add(
+      ProjectedCycleWindow(
+        cycleIndex: 0,
+        periodStartIso: latest.startDateIso,
+        periodEndIso: latest.endDateIso ??
+            LocalDateUtil.addDays(latest.startDateIso, estimatedPeriodLength - 1),
+        ovulationIso: hideFertility ? null : currentOvuIso,
+        fertileStartIso: hideFertility ? null : currentFertileStart,
+        fertileEndIso: hideFertility ? null : currentFertileEnd,
+        isConfirmedPeriod: true,
+      ),
+    );
+
+    // Próximos ciclos hasta máximo 3 meses hacia adelante
+    var nextStart = LocalDateUtil.addDays(currentOvuIso, effectiveLuteal);
+    // Si no hubo LH positivo, alinear estrictamente a latestStart + estimatedCycleLength
+    final hasPositiveLh = currentCycleSignals.any((s) => s.isPositiveLh);
+    if (!hasPositiveLh) {
+      nextStart = LocalDateUtil.addDays(baseStart, estimatedCycleLength);
+    }
+
+    for (var i = 1; i <= 4; i++) {
+      if (LocalDateUtil.compare(nextStart, maxHorizonIso) > 0) break;
+      final endIso = LocalDateUtil.addDays(nextStart, estimatedPeriodLength - 1);
+      final ovuIso = LocalDateUtil.addDays(nextStart, ovuDayIndex - 1);
+      final fStart = LocalDateUtil.addDays(ovuIso, -(5 + extraMargin));
+      final fEnd = LocalDateUtil.addDays(ovuIso, 1 + extraMargin);
+
+      results.add(
+        ProjectedCycleWindow(
+          cycleIndex: i,
+          periodStartIso: nextStart,
+          periodEndIso: endIso,
+          ovulationIso: hideFertility ? null : ovuIso,
+          fertileStartIso: hideFertility ? null : fStart,
+          fertileEndIso: hideFertility ? null : fEnd,
+          isConfirmedPeriod: false,
+        ),
+      );
+      nextStart = LocalDateUtil.addDays(nextStart, estimatedCycleLength);
+    }
+
+    return results;
+  }
+
+  bool _wasFertileWindowExtended({
+    required CycleEngineInput input,
+    required List<BiologicalSignalRecord> currentCycleSignals,
+    required ProjectedCycleWindow? currentCycleWindow,
+  }) {
+    if (input.goalMode.hidesFertilityAndOvulation || currentCycleWindow == null) {
+      return false;
+    }
+    return currentCycleSignals.any((s) => s.isFertileMucus || s.isPositiveLh);
+  }
+
+  String? _buildDelayGuidance({
+    required DayCycleStatus todayStatus,
+    required CycleEngineInput input,
+    required List<ProjectedCycleWindow> projectedCycles,
+  }) {
+    if (todayStatus.kind != CycleDayKind.delay) return null;
+    final delay = todayStatus.delayDays;
+    if (delay <= 4) {
+      return 'Una variación de 1 a 4 días entra dentro de la normalidad fisiológica.';
+    }
+
+    // Verificar si hubo relación sin protección (o coito interrumpido) en ventana fértil previa
+    final currentWindow = projectedCycles.isNotEmpty ? projectedCycles.first : null;
+    final hadRiskyIntimacy = currentWindow?.fertileStartIso != null &&
+        currentWindow?.fertileEndIso != null &&
+        input.intimacyEvents.any((e) =>
+            (e.protectionType == 'sin_proteccion' ||
+                e.protectionType == 'coito_interrumpido') &&
+            LocalDateUtil.isBetweenInclusive(
+              e.dateIso,
+              currentWindow!.fertileStartIso!,
+              currentWindow.fertileEndIso!,
+            ));
+
+    if (delay >= 5 && hadRiskyIntimacy && input.goalMode != UserGoalMode.diuCobre) {
+      return 'Llevas $delay días de retraso y registraste intimidad sin método de barrera en tu ventana fértil. Puedes considerar una prueba de embarazo casera para salir de dudas con tranquilidad.';
+    }
+    if (delay >= 10) {
+      return 'Un retraso de $delay días sin riesgo de embarazo suele relacionarse con ovulación tardía por estrés, viajes, cambios de peso o factores tiroideos. Si se prolonga, coméntalo en consulta médica.';
+    }
+    return 'Llevas $delay días de retraso. Lúa mantendrá abierta la espera hasta que confirmes el inicio real de tu periodo.';
+  }
+
+  ({bool show, String? reason}) _evaluateEmergencyContraception({
+    required CycleEngineInput input,
+    required List<ProjectedCycleWindow> projectedCycles,
+  }) {
+    // Nunca mostrar si busca embarazo, está embarazada, posparto o usa DIU de cobre vigente
+    if (input.goalMode == UserGoalMode.fertilidad ||
+        input.goalMode == UserGoalMode.embarazo ||
+        input.goalMode == UserGoalMode.posparto ||
+        input.goalMode == UserGoalMode.diuCobre) {
+      return (show: false, reason: null);
+    }
+
+    // Revisar últimos 5 días (ventana habitual de consulta para anticoncepción de emergencia)
+    final fiveDaysAgo = LocalDateUtil.addDays(input.todayIso, -5);
+    final recentEvents = input.intimacyEvents.where(
+      (e) =>
+          LocalDateUtil.compare(e.dateIso, fiveDaysAgo) >= 0 &&
+          LocalDateUtil.compare(e.dateIso, input.todayIso) <= 0,
+    );
+
+    for (final e in recentEvents) {
+      if (e.missedContraceptive) {
+        return (
+          show: true,
+          reason:
+              'Registraste un olvido reciente de tu método anticonceptivo. Si te preocupa un embarazo no planeado, consulta en farmacia o con tu médico sobre las ventanas habituales de anticoncepción de emergencia (habitualmente hasta 72 h o 120 h según el método).',
+        );
+      }
+
+      if (!input.goalMode.isHormonalSuppressed &&
+          (e.protectionType == 'sin_proteccion' ||
+              e.protectionType == 'coito_interrumpido')) {
+        for (final w in projectedCycles) {
+          if (w.fertileStartIso != null &&
+              w.fertileEndIso != null &&
+              LocalDateUtil.isBetweenInclusive(
+                  e.dateIso, w.fertileStartIso!, w.fertileEndIso!)) {
+            return (
+              show: true,
+              reason:
+                  'Registraste intimidad sin barrera dentro de tu ventana fértil estimada. Si no buscas embarazo, puedes consultar con un profesional de la salud o en farmacia sobre opciones de anticoncepción de emergencia dentro de los primeros días.',
+            );
+          }
+        }
+      }
+    }
+
+    return (show: false, reason: null);
+  }
+
+  PregnancyProbabilityLabel _probabilityForMenstrualDay({
+    required UserGoalMode goalMode,
+    required int estimatedCycleLength,
+  }) {
+    if (goalMode.isHormonalSuppressed) return PregnancyProbabilityLabel.oculta;
+    return estimatedCycleLength < 25
+        ? PregnancyProbabilityLabel.baja
+        : PregnancyProbabilityLabel.muyBaja;
+  }
+
+  ({PregnancyProbabilityLabel label, String context}) _probabilityInsideFertileWindow(
+    int daysBeforeOvulation,
+  ) {
+    if (daysBeforeOvulation >= 4) {
+      return (
+        label: PregnancyProbabilityLabel.moderada,
+        context:
+            'Inicio estimado de la ventana fértil por la supervivencia de espermatozoides en moco cervical fértil.',
+      );
+    }
+    if (daysBeforeOvulation == 3) {
+      return (
+        label: PregnancyProbabilityLabel.alta,
+        context: 'Entorno cervical favorable para la concepción.',
+      );
+    }
+    if (daysBeforeOvulation >= 0 && daysBeforeOvulation <= 2) {
+      return (
+        label: PregnancyProbabilityLabel.maxima,
+        context: 'Días pico de mayor probabilidad biológica de embarazo dentro del ciclo.',
+      );
+    }
+    // 1 día después de la ovulación
+    return (
+      label: PregnancyProbabilityLabel.moderada,
+      context: 'Últimas horas de viabilidad del óvulo y cierre gradual de la ventana fértil.',
+    );
+  }
+
+  String? _intimacyProtectionNoteForDate(String dateIso, CycleEngineInput input) {
+    final matching = input.intimacyEvents.where((e) => e.dateIso == dateIso).toList();
+    if (matching.isEmpty) {
+      if (input.goalMode == UserGoalMode.diuCobre) {
+        return 'Protección heredada de tu DIU de cobre vigente.';
+      }
+      return null;
+    }
+    final latest = matching.last;
+    switch (latest.protectionType) {
+      case 'barrera':
+        return 'Relación protegida (método de barrera).';
+      case 'coito_interrumpido':
+        return 'Protección limitada (coito interrumpido).';
+      case 'heredada_perfil':
+        return 'Protección heredada del método configurado en tu perfil.';
+      default:
+        return 'Registrada sin protección.';
+    }
+  }
+
+  int? _cycleDayFromLatestPeriod(
+    List<ConfirmedPeriodRecord> sortedPeriods,
+    String dateIso,
+  ) {
+    if (sortedPeriods.isEmpty) return null;
+    ConfirmedPeriodRecord? active;
+    for (final p in sortedPeriods) {
+      if (LocalDateUtil.compare(p.startDateIso, dateIso) <= 0) {
+        active = p;
+      } else {
+        break;
+      }
+    }
+    if (active == null) return null;
+    return LocalDateUtil.daysBetween(active.startDateIso, dateIso) + 1;
+  }
+
+  BiologicalSignalRecord? _signalForDate(
+    String dateIso,
+    List<BiologicalSignalRecord> signals,
+  ) {
+    for (final s in signals) {
+      if (s.dateIso == dateIso) return s;
+    }
+    return null;
+  }
+}

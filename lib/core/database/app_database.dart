@@ -1,0 +1,133 @@
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqlcipher_flutter_libs/sqlcipher_flutter_libs.dart';
+import 'package:sqlite3/open.dart';
+
+import 'tables.dart';
+
+part 'app_database.g.dart';
+
+/// Excepción crítica lanzada si SQLCipher no está activo al abrir la base.
+class SqlCipherUnavailableException implements Exception {
+  SqlCipherUnavailableException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'SqlCipherUnavailableException: $message';
+}
+
+@DriftDatabase(
+  tables: [
+    PerfilUsuaria,
+    PeriodosConfirmados,
+    RegistrosDiarios,
+    FluidosRegistrados,
+    EventosIntimidad,
+    SintomasYAnomalias,
+    SeguimientoEmbarazo,
+    ConfiguracionAnticonceptivo,
+    RecordatoriosProgramados,
+    EstadoRespaldoNube,
+  ],
+)
+class AppDatabase extends _$AppDatabase {
+  AppDatabase(super.e);
+
+  /// Abre la base de datos cifrada con SQLCipher (AES-256) y modo WAL en Android.
+  /// Ejecuta verificación obligatoria `SELECT cipher_version();` antes de permitir lecturas/escrituras.
+  static Future<AppDatabase> openEncrypted({
+    required String encryptionKeyHex,
+    String dbFileName = 'lua_ciclo_encrypted.db',
+  }) async {
+    if (Platform.isAndroid) {
+      open.overrideFor(OperatingSystem.android, openCipherOnAndroid);
+      await applyWorkaroundToOpenSqlCipherOnOldAndroidVersions();
+    }
+
+    final docsDir = await getApplicationDocumentsDirectory();
+    final dbFile = File(p.join(docsDir.path, dbFileName));
+
+    final executor = NativeDatabase.createInBackground(
+      dbFile,
+      setup: (rawDb) {
+        // 1. Verificación activa obligatoria de SQLCipher
+        final versionResult = rawDb.select('SELECT cipher_version();');
+        final cipherVersion =
+            versionResult.isNotEmpty ? versionResult.first.values.first : null;
+        if (cipherVersion == null || cipherVersion.toString().trim().isEmpty) {
+          throw SqlCipherUnavailableException(
+            'SQLCipher no está cargado; se aborta la apertura para impedir escritura en texto plano.',
+          );
+        }
+
+        // 2. Llave criptográfica de 256 bits desde Android Keystore
+        final safeKey = encryptionKeyHex.replaceAll("'", '');
+        rawDb.execute("PRAGMA key = \"x'$safeKey'\";");
+
+        // 3. Concurrencia segura para WorkManager + UI (WAL + busy_timeout)
+        rawDb.execute('PRAGMA journal_mode = WAL;');
+        rawDb.execute('PRAGMA busy_timeout = 5000;');
+        rawDb.execute('PRAGMA foreign_keys = ON;');
+      },
+    );
+
+    final db = AppDatabase(executor);
+    // Forzar ejecución del setup en el arranque para validar cipher_version de inmediato.
+    await db.customSelect('SELECT 1').get();
+    await db.ensureDefaultProfile();
+    return db;
+  }
+
+  /// Constructor para pruebas unitarias en memoria (solo tests en Dart).
+  factory AppDatabase.forTesting(QueryExecutor executor) => AppDatabase(executor);
+
+  @override
+  int get schemaVersion => 1;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (m) async {
+          await m.createAll();
+        },
+        onUpgrade: (m, from, to) async {
+          // Futuras migraciones versionadas de Drift se añadirán aquí con pruebas unitarias.
+        },
+        beforeOpen: (details) async {
+          await customStatement('PRAGMA foreign_keys = ON;');
+        },
+      );
+
+  /// Garantiza que siempre exista una fila base en `perfil_usuaria`.
+  Future<PerfilUsuariaData> ensureDefaultProfile() async {
+    final existing = await select(perfilUsuaria).getSingleOrNull();
+    if (existing != null) return existing;
+    final id = await into(perfilUsuaria).insert(const PerfilUsuariaCompanion());
+    return (select(perfilUsuaria)..where((t) => t.id.equals(id))).getSingle();
+  }
+
+  /// Borra todos los datos locales de la usuaria dentro de una sola transacción atómica.
+  Future<void> wipeAllUserData() async {
+    await transaction(() async {
+      await delete(periodosConfirmados).go();
+      await delete(registrosDiarios).go();
+      await delete(fluidosRegistrados).go();
+      await delete(eventosIntimidad).go();
+      await delete(sintomasYAnomalias).go();
+      await delete(seguimientoEmbarazo).go();
+      await delete(configuracionAnticonceptivo).go();
+      await delete(recordatoriosProgramados).go();
+      await delete(estadoRespaldoNube).go();
+      await delete(perfilUsuaria).go();
+    });
+    await ensureDefaultProfile();
+  }
+}
+
+DynamicLibrary openCipherOnAndroid() {
+  return DynamicLibrary.open('libsqlcipher.so');
+}

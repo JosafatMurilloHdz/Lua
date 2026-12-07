@@ -1,0 +1,512 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lua_ciclo/features/cycle_engine/cycle_engine.dart';
+import 'package:lua_ciclo/features/cycle_engine/models/cycle_models.dart';
+
+void main() {
+  final engine = CycleEngine();
+
+  List<ConfirmedPeriodRecord> buildPeriods(List<String> starts, {int duration = 5}) {
+    return List.generate(starts.length, (i) {
+      final s = starts[i];
+      final d = DateTime.utc(
+        int.parse(s.substring(0, 4)),
+        int.parse(s.substring(5, 7)),
+        int.parse(s.substring(8, 10)),
+      ).add(Duration(days: duration - 1));
+      final end =
+          '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      return ConfirmedPeriodRecord(id: i + 1, startDateIso: s, endDateIso: end);
+    });
+  }
+
+  group('Motor clínico del ciclo menstrual — escenarios clínicos completos', () {
+    test('1. Ciclo regular de 28 días: ovulación en día 14 y ventana fértil de 7 días (días 9-15)', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29', '2026-02-26', '2026-03-26']);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-04-08', periods: periods),
+      );
+      expect(summary.estimatedCycleLength, 28);
+      expect(summary.effectiveLutealLength, 14);
+      expect(summary.confidence, ConfidenceLevel.alta);
+      expect(summary.projectedCycles.first.ovulationIso, '2026-04-08'); // Día 14
+      expect(summary.projectedCycles.first.fertileStartIso, '2026-04-03'); // 5 días antes
+      expect(summary.projectedCycles.first.fertileEndIso, '2026-04-09'); // 24h después
+      expect(summary.todayStatus.kind, CycleDayKind.estimatedOvulation);
+      expect(summary.todayStatus.probabilityLabel, PregnancyProbabilityLabel.maxima);
+    });
+
+    test('2. Ciclo corto de 22 días: ovulación en día 8 (22 - 14)', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-23', '2026-02-14', '2026-03-08']);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-03-15', periods: periods),
+      );
+      expect(summary.estimatedCycleLength, 22);
+      expect(summary.projectedCycles.first.ovulationIso, '2026-03-15');
+      expect(summary.todayStatus.kind, CycleDayKind.estimatedOvulation);
+    });
+
+    test('3. Ciclo largo de 34 días: ovulación en día 20 (34 - 14)', () {
+      final periods = buildPeriods(['2025-11-01', '2025-12-05', '2026-01-08', '2026-02-11']);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-03-02', periods: periods),
+      );
+      expect(summary.estimatedCycleLength, 34);
+      expect(summary.projectedCycles.first.ovulationIso, '2026-03-02');
+      expect(summary.todayStatus.kind, CycleDayKind.estimatedOvulation);
+    });
+
+    test('4. Media móvil ponderada da mayor peso a los ciclos más recientes', () {
+      final periods = buildPeriods([
+        '2025-07-01',
+        '2025-07-29', // 28
+        '2025-08-26', // 28
+        '2025-09-23', // 28
+        '2025-10-25', // 32
+        '2025-11-26', // 32
+        '2025-12-28', // 32
+      ]);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-01-05', periods: periods),
+      );
+      expect(summary.estimatedCycleLength, greaterThanOrEqualTo(31));
+    });
+
+    test('5. Filtro estadístico ignora un valor extremo aislado (ej. 45 días tras enfermedad)', () {
+      final periods = buildPeriods([
+        '2025-08-01',
+        '2025-08-29', // 28
+        '2025-09-26', // 28
+        '2025-11-10', // 45 outlier
+        '2025-12-08', // 28
+        '2026-01-05', // 28
+      ]);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-01-12', periods: periods),
+      );
+      expect(summary.estimatedCycleLength, 28);
+      expect(summary.validCycleLengths.contains(45), isFalse);
+    });
+
+    test('6. Variabilidad sostenida > 7 días ensancha ventana fértil y avisa margen amplio', () {
+      final periods = buildPeriods([
+        '2025-06-01',
+        '2025-06-22', // 21
+        '2025-07-30', // 38
+        '2025-08-21', // 22
+        '2025-09-29', // 39
+        '2025-10-22', // 23
+      ]);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2025-10-26', periods: periods),
+      );
+      expect(summary.standardDeviationDays, greaterThan(7.0));
+      expect(summary.confidence, ConfidenceLevel.margenAmplio);
+      final w = summary.projectedCycles.first;
+      // Ventana estándar son 7 días (diff = 6), ensanchada son 11 días (diff = 10)
+      final span = DateTime.utc(
+        int.parse(w.fertileEndIso!.substring(0, 4)),
+        int.parse(w.fertileEndIso!.substring(5, 7)),
+        int.parse(w.fertileEndIso!.substring(8, 10)),
+      )
+          .difference(
+            DateTime.utc(
+              int.parse(w.fertileStartIso!.substring(0, 4)),
+              int.parse(w.fertileStartIso!.substring(5, 7)),
+              int.parse(w.fertileStartIso!.substring(8, 10)),
+            ),
+          )
+          .inDays;
+      expect(span, greaterThan(6));
+    });
+
+    test('7. Adelanto repentino del periodo desplaza proyecciones futuras de inmediato', () {
+      // Venía de ciclos de 28 días, pero se adelantó 4 días (24 días)
+      final periods = buildPeriods(['2026-01-01', '2026-01-29', '2026-02-22']);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-02-22', periods: periods),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.confirmedPeriod);
+      expect(summary.todayStatus.primaryTitle, 'Periodo: Día 1');
+      expect(summary.projectedCycles.length, greaterThanOrEqualTo(3));
+      expect(summary.projectedCycles[1].periodStartIso.compareTo('2026-03-26'), lessThan(0));
+    });
+
+    test('8. Retraso nunca inicia el periodo automáticamente: muestra Día X de retraso', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      // Se esperaba el 2026-02-26; hoy es 2026-02-28 (Día 3 de retraso)
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-02-28', periods: periods),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.delay);
+      expect(summary.todayStatus.delayDays, 3);
+      expect(summary.todayStatus.primaryTitle, 'Día 3 de retraso');
+      expect(summary.delayGuidanceMessage, contains('1 a 4 días'));
+    });
+
+    test('9. Retraso >= 5 días con relación sin protección en ventana fértil sugiere prueba casera', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      // Ovulación estimada ~2026-02-11, ventana fértil 02-06..02-12
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-03', // Día 6 de retraso
+          periods: periods,
+          intimacyEvents: const [
+            IntimacySignalRecord(dateIso: '2026-02-10', protectionType: 'sin_proteccion'),
+          ],
+        ),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.delay);
+      expect(summary.delayGuidanceMessage, contains('prueba de embarazo'));
+    });
+
+    test('10. Retraso >= 10 días sin riesgo de embarazo ofrece causas fisiológicas tranquilas', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-03-09', periods: periods),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.delay);
+      expect(summary.todayStatus.delayDays, greaterThanOrEqualTo(10));
+      expect(summary.delayGuidanceMessage, contains('estrés'));
+    });
+
+    test('11. Ciclo atípico / anovulatorio marcado no sesga el promedio histórico', () {
+      final periods = [
+        const ConfirmedPeriodRecord(id: 1, startDateIso: '2025-11-01', endDateIso: '2025-11-05'),
+        const ConfirmedPeriodRecord(id: 2, startDateIso: '2025-11-29', endDateIso: '2025-12-03'),
+        const ConfirmedPeriodRecord(
+          id: 3,
+          startDateIso: '2026-01-25',
+          endDateIso: '2026-01-29',
+          isAtypical: true,
+        ),
+        const ConfirmedPeriodRecord(id: 4, startDateIso: '2026-02-22', endDateIso: '2026-02-26'),
+      ];
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-03-01', periods: periods),
+      );
+      expect(summary.estimatedCycleLength, 28);
+    });
+
+    test('12. Transición post-hormonal activa calibración de 3 ciclos sin predicciones rígidas', () {
+      final periods = buildPeriods(['2026-02-01', '2026-03-05']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-15',
+          periods: periods,
+          hormonalExitDateIso: '2026-01-20',
+        ),
+      );
+      expect(summary.postHormonalCalibrationActive, isTrue);
+      expect(summary.confidence, ConfidenceLevel.calibracionPostHormonal);
+      expect(summary.projectedCycles.first.ovulationIso, isNull);
+    });
+
+    test('13. Modo irregular / SOP oculta ventana fértil por calendario pero detecta señal LH/moco', () {
+      final periods = buildPeriods(['2026-01-01', '2026-02-20']);
+      final withoutBio = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-05',
+          periods: periods,
+          goalMode: UserGoalMode.irregularSop,
+        ),
+      );
+      expect(withoutBio.projectedCycles.first.fertileStartIso, isNull);
+      expect(withoutBio.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
+
+      final withBio = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-05',
+          periods: periods,
+          goalMode: UserGoalMode.irregularSop,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-03-05', fluidCategory: 'clara_huevo'),
+          ],
+        ),
+      );
+      expect(withBio.todayStatus.kind, CycleDayKind.fertileWindow);
+      expect(withBio.todayStatus.probabilityLabel, PregnancyProbabilityLabel.alta);
+    });
+
+    test('14. Anticonceptivo hormonal con pausa oculta ovulación y calcula toma activa vs pausa', () {
+      final activeDay = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: const [],
+          goalMode: UserGoalMode.hormonalConPausa,
+          contraceptive: const ContraceptiveSettingsInput(
+            method: 'pastilla_combinada',
+            startDateIso: '2026-03-01',
+            activeDays: 21,
+            pauseDays: 7,
+          ),
+        ),
+      );
+      expect(activeDay.todayStatus.kind, CycleDayKind.hormonalActive);
+      expect(activeDay.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
+
+      final pauseDay = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-24', // Día 24 -> pausa
+          periods: const [],
+          goalMode: UserGoalMode.hormonalConPausa,
+          contraceptive: const ContraceptiveSettingsInput(
+            method: 'pastilla_combinada',
+            startDateIso: '2026-03-01',
+            activeDays: 21,
+            pauseDays: 7,
+          ),
+        ),
+      );
+      expect(pauseDay.todayStatus.kind, CycleDayKind.hormonalPause);
+    });
+
+    test('15. Minipíldora (hormonal continuo) respeta ventana horaria estrecha y oculta fertilidad', () {
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: const [],
+          goalMode: UserGoalMode.hormonalContinuo,
+          contraceptive: const ContraceptiveSettingsInput(
+            method: 'minipildora',
+            startDateIso: '2026-01-01',
+            missedWindowHours: 3,
+          ),
+        ),
+      );
+      expect(summary.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
+      expect(summary.todayStatus.subtitle, contains('3 h'));
+    });
+
+    test('16. DIU de cobre conserva ovulación natural, hereda protección y oculta tarjeta de emergencia', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29', '2026-02-26']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-11', // Día 14 (ovulación)
+          periods: periods,
+          goalMode: UserGoalMode.diuCobre,
+          intimacyEvents: const [
+            IntimacySignalRecord(dateIso: '2026-03-11', protectionType: 'heredada_perfil'),
+          ],
+        ),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.estimatedOvulation);
+      expect(summary.showEmergencyContraceptionCard, isFalse);
+      expect(summary.todayStatus.protectionNote, contains('heredada'));
+    });
+
+    test('17. Flujo clara de huevo temprano abre/extiende ventana fértil sin cerrarla prematuramente', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29', '2026-02-26']);
+      // Día 8 del ciclo (antes del día 9 estándar): clara de huevo
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-05',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-03-05', fluidCategory: 'clara_huevo'),
+          ],
+        ),
+      );
+      expect(summary.fertileWindowExtendedByBioSignal, isTrue);
+      expect(summary.projectedCycles.first.fertileStartIso, '2026-03-05');
+      // No se cerró antes del día 15 original (2026-03-12)
+      expect(summary.projectedCycles.first.fertileEndIso!.compareTo('2026-03-12'), greaterThanOrEqualTo(0));
+    });
+
+    test('18. Fase lútea se personaliza SOLO cuando hay registros de LH en al menos 2 ciclos', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29', '2026-02-26']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-05',
+          periods: periods,
+          biologicalSignals: const [
+            // Ciclo 1: LH positivo día 16 -> ovulación día 17 -> lútea = 12 días
+            BiologicalSignalRecord(dateIso: '2026-01-16', lhResult: 'positivo'),
+            // Ciclo 2: LH positivo día 16 -> ovulación día 17 -> lútea = 12 días
+            BiologicalSignalRecord(dateIso: '2026-02-13', lhResult: 'positivo'),
+          ],
+        ),
+      );
+      expect(summary.lutealPersonalizedByBioSignals, isTrue);
+      expect(summary.effectiveLutealLength, 12);
+    });
+
+    test('19. Ascenso sostenido de temperatura basal (0.2-0.5 °C por 3 días) confirma probable ovulación', () {
+      final periods = buildPeriods(['2026-03-01']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-18',
+          periods: periods,
+          biologicalSignals: const [
+            BiologicalSignalRecord(dateIso: '2026-03-10', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-11', basalTempC: 36.25),
+            BiologicalSignalRecord(dateIso: '2026-03-12', basalTempC: 36.2),
+            BiologicalSignalRecord(dateIso: '2026-03-13', basalTempC: 36.22),
+            BiologicalSignalRecord(dateIso: '2026-03-15', basalTempC: 36.55),
+            BiologicalSignalRecord(dateIso: '2026-03-16', basalTempC: 36.60),
+            BiologicalSignalRecord(dateIso: '2026-03-17', basalTempC: 36.58),
+          ],
+        ),
+      );
+      expect(summary.ovulationLikelyConfirmedByBbt, isTrue);
+    });
+
+    test('20. Cinco etiquetas cualitativas exactas y separación entre "Sin pendientes" y "día seguro"', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final input = CycleEngineInput(todayIso: '2026-02-05', periods: periods);
+
+      final periodDay = engine.evaluateDateForInput(input, '2026-01-30');
+      expect(periodDay.probabilityLabel, PregnancyProbabilityLabel.muyBaja);
+
+      final earlyFollicular = engine.evaluateDateForInput(input, '2026-02-04');
+      expect(earlyFollicular.probabilityLabel, PregnancyProbabilityLabel.baja);
+      expect(earlyFollicular.isQuietNoPendingDay, isTrue);
+      expect(earlyFollicular.primaryTitle, 'Sin pendientes hoy');
+      expect(earlyFollicular.subtitle, contains('no es un día seguro'));
+
+      final fertileMinus5 = engine.evaluateDateForInput(input, '2026-02-06');
+      expect(fertileMinus5.probabilityLabel, PregnancyProbabilityLabel.moderada);
+
+      final fertileMinus3 = engine.evaluateDateForInput(input, '2026-02-08');
+      expect(fertileMinus3.probabilityLabel, PregnancyProbabilityLabel.alta);
+
+      final fertileMinus1 = engine.evaluateDateForInput(input, '2026-02-10');
+      expect(fertileMinus1.probabilityLabel, PregnancyProbabilityLabel.maxima);
+
+      final fertilePlus1 = engine.evaluateDateForInput(input, '2026-02-12');
+      expect(fertilePlus1.probabilityLabel, PregnancyProbabilityLabel.moderada);
+
+      final lutealQuiet = engine.evaluateDateForInput(input, '2026-02-18');
+      expect(lutealQuiet.probabilityLabel, PregnancyProbabilityLabel.muyBaja);
+    });
+
+    test('21. Tarjeta de anticoncepción de emergencia aparece por sexo sin barrera en ventana fértil o por olvido de pastilla', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final risky = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-11',
+          periods: periods,
+          goalMode: UserGoalMode.ciclo,
+          intimacyEvents: const [
+            IntimacySignalRecord(dateIso: '2026-02-10', protectionType: 'sin_proteccion'),
+          ],
+        ),
+      );
+      expect(risky.showEmergencyContraceptionCard, isTrue);
+
+      // Si busca embarazo, NO se muestra
+      final ttc = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-11',
+          periods: periods,
+          goalMode: UserGoalMode.fertilidad,
+          intimacyEvents: const [
+            IntimacySignalRecord(dateIso: '2026-02-10', protectionType: 'sin_proteccion'),
+          ],
+        ),
+      );
+      expect(ttc.showEmergencyContraceptionCard, isFalse);
+
+      // Olvido de pastilla en modo hormonal SÍ muestra tarjeta
+      final missedPill = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-11',
+          periods: const [],
+          goalMode: UserGoalMode.hormonalConPausa,
+          intimacyEvents: const [
+            IntimacySignalRecord(
+              dateIso: '2026-02-10',
+              protectionType: 'heredada_perfil',
+              missedContraceptive: true,
+            ),
+          ],
+        ),
+      );
+      expect(missedPill.showEmergencyContraceptionCard, isTrue);
+    });
+
+    test('22. Coito interrumpido conserva etiqueta fértil y muestra nota de Protección limitada', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-02-11',
+          periods: periods,
+          intimacyEvents: const [
+            IntimacySignalRecord(dateIso: '2026-02-11', protectionType: 'coito_interrumpido'),
+          ],
+        ),
+      );
+      expect(summary.todayStatus.probabilityLabel, PregnancyProbabilityLabel.maxima);
+      expect(summary.todayStatus.protectionNote, contains('Protección limitada'));
+    });
+
+    test('23. Modo embarazo calcula semana en vivo desde FUM y pérdida archivada detiene tarjetas', () {
+      final pregnant = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-04-12',
+          periods: const [],
+          goalMode: UserGoalMode.embarazo,
+          pregnancy: const PregnancyInput(lmpDateIso: '2026-01-01', stage: 'gestacion'),
+        ),
+      );
+      expect(pregnant.todayStatus.kind, CycleDayKind.pregnancy);
+      expect(pregnant.todayStatus.pregnancyWeek, 15);
+
+      // Pérdida gestacional archivada nunca muestra semana de gestación
+      final archivedLoss = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-04-12',
+          periods: const [],
+          goalMode: UserGoalMode.embarazo,
+          pregnancy: const PregnancyInput(lmpDateIso: '2026-01-01', stage: 'perdida_archivada'),
+        ),
+      );
+      expect(archivedLoss.todayStatus.kind, isNot(CycleDayKind.pregnancy));
+      expect(archivedLoss.todayStatus.pregnancyWeek, isNull);
+    });
+
+    test('24. Modo posparto recuerda que la primera ovulación ocurre antes del primer periodo', () {
+      final postpartum = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-05-15',
+          periods: const [],
+          goalMode: UserGoalMode.posparto,
+          pregnancy: const PregnancyInput(
+            lmpDateIso: '2025-07-01',
+            stage: 'posparto',
+            stageEndDateIso: '2026-04-10',
+            breastfeedingActive: true,
+          ),
+        ),
+      );
+      expect(postpartum.todayStatus.kind, CycleDayKind.postpartum);
+      expect(postpartum.todayStatus.subtitle, contains('primera ovulación'));
+    });
+
+    test('25. Proyección futura nunca excede 3 meses hacia adelante', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      final summary = engine.analyze(
+        CycleEngineInput(todayIso: '2026-02-05', periods: periods),
+      );
+      final farDate = '2026-07-01'; // ~5 meses después
+      final farStatus = engine.evaluateDateForInput(
+        CycleEngineInput(todayIso: '2026-02-05', periods: periods),
+        farDate,
+      );
+      expect(farStatus.kind, isNot(CycleDayKind.estimatedPeriod));
+      expect(summary.projectedCycles.length, lessThanOrEqualTo(5));
+    });
+
+    test('26. Periodo abierto más allá de la duración habitual activa sugerencia suave de cierre', () {
+      final summary = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: const [
+            ConfirmedPeriodRecord(id: 1, startDateIso: '2026-03-01', endDateIso: null),
+          ],
+          basePeriodLength: 5,
+        ),
+      );
+      expect(summary.suggestCloseOpenPeriod, isTrue);
+    });
+  });
+}
