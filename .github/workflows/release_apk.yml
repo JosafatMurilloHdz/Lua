@@ -64,14 +64,9 @@ jobs:
           LUA_KEYSTORE_PASSWORD: ${{ secrets.LUA_KEYSTORE_PASSWORD }}
           LUA_KEY_ALIAS: ${{ secrets.LUA_KEY_ALIAS }}
           LUA_KEY_PASSWORD: ${{ secrets.LUA_KEY_PASSWORD }}
-          LUA_RELEASES_TOKEN: ${{ secrets.LUA_RELEASES_TOKEN }}
         run: |
           if [ -z "$LUA_KEYSTORE_BASE64" ] || [ -z "$LUA_KEYSTORE_PASSWORD" ] || [ -z "$LUA_KEY_ALIAS" ] || [ -z "$LUA_KEY_PASSWORD" ]; then
             echo "ERROR: Faltan secretos de firma (LUA_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD) en GitHub Actions Secrets."
-            exit 1
-          fi
-          if [ -z "$LUA_RELEASES_TOKEN" ]; then
-            echo "ERROR: Falta el secreto LUA_RELEASES_TOKEN (PAT con permiso Contents: Read and write sobre JosafatMurilloHdz/Lua-releases)."
             exit 1
           fi
           printf '%s' "$LUA_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/app/lua-release-key.jks
@@ -87,14 +82,14 @@ jobs:
 
       - name: Compilar APK de producción ofuscado (arm64-v8a)
         env:
-          RELEASES_REPO: JosafatMurilloHdz/Lua-releases
+          REPO_FULL_NAME: ${{ github.repository }}
           GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
         run: |
           flutter build apk --release \
             --target-platform android-arm64 \
             --obfuscate \
             --split-debug-info=./symbols \
-            --dart-define="GITHUB_REPO=${RELEASES_REPO}" \
+            --dart-define="GITHUB_REPO=${REPO_FULL_NAME}" \
             --dart-define="GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID}"
 
       - name: Preparar artefactos, SHA-256 y version.json
@@ -102,7 +97,7 @@ jobs:
         shell: bash
         env:
           RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
-          RELEASES_REPO: JosafatMurilloHdz/Lua-releases
+          REPO_FULL_NAME: ${{ github.repository }}
         run: |
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk dist/app-arm64-v8a-release.apk
@@ -119,7 +114,7 @@ jobs:
           SHA256=$(sha256sum dist/app-arm64-v8a-release.apk | awk '{print $1}')
           SIZE_BYTES=$(stat -c%s dist/app-arm64-v8a-release.apk)
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES/1048576}")
-          APK_URL="https://github.com/${RELEASES_REPO}/releases/download/${TAG_NAME}/app-arm64-v8a-release.apk"
+          APK_URL="https://github.com/${REPO_FULL_NAME}/releases/download/${TAG_NAME}/app-arm64-v8a-release.apk"
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           NOTES="${RELEASE_NOTES}"
@@ -156,11 +151,9 @@ jobs:
           path: ./symbols
           retention-days: 90
 
-      - name: Publicar GitHub Release en repositorio público (JosafatMurilloHdz/Lua-releases)
+      - name: Publicar GitHub Release con APK y version.json
         uses: softprops/action-gh-release@v2
         with:
-          repository: JosafatMurilloHdz/Lua-releases
-          token: ${{ secrets.LUA_RELEASES_TOKEN }}
           tag_name: ${{ steps.metadata.outputs.tag_name }}
           name: "Lúa ${{ steps.metadata.outputs.version_name }}"
           body: |
