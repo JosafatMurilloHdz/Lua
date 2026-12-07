@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF5F3" />
+      <stop offset="100%" stop-color="#FFE4DF" />
+    </linearGradient>
+    <linearGradient id="moonGrad" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#FF6B81" />
+      <stop offset="55%" stop-color="#FF8E72" />
+      <stop offset="100%" stop-color="#845EC2" />
+    </linearGradient>
+    <linearGradient id="petalGrad" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#FF9A8B" />
+      <stop offset="100%" stop-color="#FF6A88" />
+    </linearGradient>
+    <linearGradient id="sparkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2EC4B6" />
+      <stop offset="100%" stop-color="#56CFE1" />
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#FF6B81" flood-opacity="0.22" />
+    </filter>
+  </defs>
+
+  <!-- App Icon Squircle Background -->
+  <rect x="24" y="24" width="464" height="464" rx="112" ry="112" fill="url(#bgGrad)" stroke="#FFD5CE" stroke-width="4" />
+
+  <!-- Subtle Cycle Halo Ring -->
+  <circle cx="256" cy="256" r="176" fill="none" stroke="#FFC2BA" stroke-width="3" stroke-dasharray="10 14" opacity="0.65" />
+
+  <!-- Crescent Moon Embracing Curve -->
+  <path d="M 282 104
+           C 188 108, 118 184, 122 278
+           C 126 368, 202 426, 292 414
+           C 340 408, 380 382, 404 344
+           C 368 366, 322 372, 280 356
+           C 212 330, 182 254, 208 186
+           C 224 146, 250 118, 282 104 Z"
+        fill="url(#moonGrad)"
+        filter="url(#softShadow)" />
+
+  <!-- Inner Organic Petal / Droplet of Life -->
+  <path d="M 296 168
+           C 296 168, 360 226, 360 278
+           C 360 314, 331 342, 296 342
+           C 261 342, 232 314, 232 278
+           C 232 226, 296 168, 296 168 Z"
+        fill="url(#petalGrad)"
+        filter="url(#softShadow)" />
+
+  <!-- Inner Highlight on Petal -->
+  <path d="M 284 214
+           C 270 238, 260 258, 262 278
+           C 263 294, 274 306, 288 310
+           C 276 298, 273 280, 276 260
+           C 278 244, 281 228, 284 214 Z"
+        fill="#FFFFFF"
+        opacity="0.45" />
+
+  <!-- Fertile Window Accent Star / Dewdrop -->
+  <circle cx="356" cy="148" r="14" fill="url(#sparkGrad)" />
+  <circle cx="386" cy="176" r="7" fill="#845EC2" opacity="0.75" />
+</svg>
