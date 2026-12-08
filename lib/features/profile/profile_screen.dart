@@ -426,6 +426,66 @@ class ProfileScreen extends ConsumerWidget {
     Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
   }
 
+  /// Diálogo no descartable del código de recuperación: no se cierra al tocar
+  /// fuera ni con "Atrás" hasta confirmar explícitamente "Ya guardé el código"
+  /// (Fase 1: nunca se muestra el código y se deja escapar por accidente).
+  Future<void> _showRecoveryCodeDialog({
+    required BuildContext context,
+    required String recoveryCode,
+    required String introText,
+  }) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('Guarda tu código de recuperación'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(introText),
+                const SizedBox(height: 12),
+                SelectableText(
+                  recoveryCode,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Sin este código no habrá forma técnica de abrir tus respaldos si olvidas la contraseña. Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton.icon(
+              onPressed: () async {
+                await ScreenSecurityService.copySensitiveText(
+                  recoveryCode,
+                  label: 'Código de recuperación Lúa',
+                );
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('Código de recuperación copiado.')),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              label: const Text('Copiar código'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Ya guardé el código'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _switchGoalMode(
     BuildContext context,
     WidgetRef ref,
@@ -435,6 +495,24 @@ class ProfileScreen extends ConsumerWidget {
   ) async {
     final db = ref.read(appDatabaseProvider);
     final todayIso = LocalDateUtil.todayIso();
+
+    // Método anticonceptivo vigente: el asistente debe avisar qué se desactiva.
+    final activeConfig = await (db.select(db.configuracionAnticonceptivo)
+          ..where((t) => t.activo.equals(true))
+          ..orderBy([(t) => OrderingTerm.desc(t.id)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (!context.mounted) return;
+
+    // Asistente de cambio de modo clínico (UI-050): la anticoncepción nunca se
+    // sobrescribe con valores por defecto; el método, la pauta, la fecha
+    // efectiva y la renovación se configuran explícitamente o no se toca.
+    final plan = await _showGoalModeAssistant(
+      context,
+      next: next,
+      activeMethodCode: activeConfig?.metodo,
+    );
+    if (plan == null || !context.mounted) return;
 
     String? newPregnancyFum;
     if (next == UserGoalMode.embarazo) {
@@ -480,33 +558,23 @@ class ProfileScreen extends ConsumerWidget {
           );
     }
 
-    final isContraceptiveMode = next == UserGoalMode.hormonalConPausa ||
-        next == UserGoalMode.hormonalContinuo ||
-        next == UserGoalMode.hormonalLargaDuracion ||
-        next == UserGoalMode.diuCobre;
-
-    if (leavingHormonal || !isContraceptiveMode) {
+    // Anticoncepción exactamente como se configuró en el asistente: primero se
+    // desactiva el método previo (si el plan lo indica) y luego se registra el
+    // nuevo con su pauta, ventana de olvido y renovación explícitas.
+    if (plan.deactivateCurrentMethod || plan.method != null) {
       await (db.update(db.configuracionAnticonceptivo)
             ..where((t) => t.activo.equals(true)))
           .write(const ConfiguracionAnticonceptivoCompanion(activo: Value(false)));
-    } else {
-      await (db.update(db.configuracionAnticonceptivo)
-            ..where((t) => t.activo.equals(true)))
-          .write(const ConfiguracionAnticonceptivoCompanion(activo: Value(false)));
-      final (metodo, diasActivos, diasPausa, ventanaHoras) = switch (next) {
-        UserGoalMode.hormonalConPausa => ('pastilla_combinada', 21, 7, 12),
-        UserGoalMode.hormonalContinuo => ('minipildora', 28, 0, 3),
-        UserGoalMode.hormonalLargaDuracion => ('implante', 1095, 0, 24),
-        UserGoalMode.diuCobre => ('diu_cobre', 1825, 0, 24),
-        _ => ('pastilla_combinada', 21, 7, 12),
-      };
+    }
+    if (plan.method != null) {
       await db.into(db.configuracionAnticonceptivo).insert(
             ConfiguracionAnticonceptivoCompanion.insert(
-              metodo: metodo,
-              fechaInicio: todayIso,
-              diasActivos: Value(diasActivos),
-              diasPausa: Value(diasPausa),
-              ventanaOlvidoHoras: Value(ventanaHoras),
+              metodo: plan.method!,
+              fechaInicio: plan.startDateIso,
+              diasActivos: Value(plan.activeDays),
+              diasPausa: Value(plan.pauseDays),
+              ventanaOlvidoHoras: Value(plan.missedWindowHours),
+              fechaRenovacion: Value(plan.renewalDateIso),
               activo: const Value(true),
             ),
           );
@@ -522,6 +590,228 @@ class ProfileScreen extends ConsumerWidget {
       );
     }
   }
+
+  /// Diálogo del asistente de cambio de modo clínico: explica el impacto sobre
+  /// el método actual y pide método, pauta, fecha efectiva y renovación antes
+  /// de tocar la configuración anticonceptiva.
+  Future<_GoalModeSwitchPlan?> _showGoalModeAssistant(
+    BuildContext context, {
+    required UserGoalMode next,
+    required String? activeMethodCode,
+  }) async {
+    final today = DateTime.now();
+
+    // Valores iniciales por modo (editables dentro del asistente).
+    final initialMethod = switch (next) {
+      UserGoalMode.hormonalConPausa => 'pastilla_combinada',
+      UserGoalMode.hormonalContinuo => 'minipildora',
+      UserGoalMode.hormonalLargaDuracion => 'implante',
+      UserGoalMode.diuCobre => 'diu_cobre',
+      _ => '',
+    };
+    var method = initialMethod;
+    var continuousPill = false;
+    var packCurrentDay = 1;
+    var effectiveDate = today;
+    var renewalDate = DateTime(
+      today.year + (next == UserGoalMode.diuCobre ? 5 : 3),
+      today.month,
+      today.day,
+    );
+
+    final isContraceptive = next == UserGoalMode.hormonalConPausa ||
+        next == UserGoalMode.hormonalContinuo ||
+        next == UserGoalMode.hormonalLargaDuracion ||
+        next == UserGoalMode.diuCobre;
+
+    return showDialog<_GoalModeSwitchPlan>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: Text('Cambiar a: ${_goalLabel(next)}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (activeMethodCode != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: LuaColors.pregnancyPostpartum.background,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.info_outline_rounded,
+                          color: LuaColors.pregnancyPostpartum.accessibleText,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            isContraceptive
+                                ? 'Se desactivará tu método actual (${_methodLabel(activeMethodCode)}) y se registrará la configuración que elijas aquí.'
+                                : 'Se desactivará tu método actual (${_methodLabel(activeMethodCode)}); tus predicciones volverán a basarse en tu ciclo natural.',
+                            style: Theme.of(ctx).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (next == UserGoalMode.hormonalConPausa) ...[
+                  const Text('Pastilla combinada (estrógeno + progestina).'),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Toma continua (sin semana de pausa)'),
+                    value: continuousPill,
+                    onChanged: (v) => setState(() => continuousPill = v),
+                  ),
+                  const SizedBox(height: 4),
+                  Text('Día actual de tu paquete/blíster: Día $packCurrentDay de 28'),
+                  Slider(
+                    value: packCurrentDay.toDouble(),
+                    min: 1,
+                    max: 28,
+                    divisions: 27,
+                    label: 'Día $packCurrentDay',
+                    onChanged: (v) => setState(() => packCurrentDay = v.round()),
+                  ),
+                ] else if (next == UserGoalMode.hormonalContinuo) ...[
+                  DropdownButtonFormField<String>(
+                    value: method,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Método específico'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'minipildora',
+                        child: Text('Minipíldora (progestina)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'inyeccion_mensual',
+                        child: Text('Inyección mensual'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'inyeccion_trimestral',
+                        child: Text('Inyección trimestral'),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() => method = v ?? 'minipildora'),
+                  ),
+                ] else if (next == UserGoalMode.hormonalLargaDuracion) ...[
+                  const Text('Implante subdérmico (progestina de larga duración).'),
+                ] else if (next == UserGoalMode.diuCobre) ...[
+                  const Text('DIU de cobre (no hormonal; conserva tu ciclo natural).'),
+                ],
+                if (isContraceptive) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: effectiveDate,
+                        firstDate: today.subtract(const Duration(days: 365)),
+                        lastDate: today,
+                        helpText: 'Fecha efectiva del cambio',
+                      );
+                      if (picked != null) setState(() => effectiveDate = picked);
+                    },
+                    icon: const Icon(Icons.event_rounded),
+                    label: Text(
+                      'Fecha efectiva: '
+                      '${LocalDateUtil.formatShortEs(LocalDateUtil.toIso(effectiveDate))}',
+                    ),
+                  ),
+                ],
+                if (next == UserGoalMode.hormonalLargaDuracion ||
+                    next == UserGoalMode.diuCobre) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: renewalDate,
+                        firstDate: today,
+                        lastDate: DateTime(today.year + 10),
+                        helpText: 'Fecha de renovación o cambio',
+                      );
+                      if (picked != null) setState(() => renewalDate = picked);
+                    },
+                    icon: const Icon(Icons.event_available_rounded),
+                    label: Text(
+                      'Renovación: '
+                      '${LocalDateUtil.formatShortEs(LocalDateUtil.toIso(renewalDate))}',
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final effectiveIso = LocalDateUtil.toIso(effectiveDate);
+                Navigator.pop(
+                  ctx,
+                  _GoalModeSwitchPlan(
+                    method: isContraceptive ? method : null,
+                    startDateIso:
+                        next == UserGoalMode.hormonalConPausa
+                            ? LocalDateUtil.addDays(
+                                effectiveIso,
+                                -(packCurrentDay - 1),
+                              )
+                            : effectiveIso,
+                    activeDays: switch (next) {
+                      UserGoalMode.hormonalConPausa => continuousPill ? 28 : 21,
+                      UserGoalMode.hormonalContinuo => 28,
+                      UserGoalMode.hormonalLargaDuracion => 1095,
+                      UserGoalMode.diuCobre => 1825,
+                      _ => 0,
+                    },
+                    pauseDays:
+                        next == UserGoalMode.hormonalConPausa && !continuousPill
+                            ? 7
+                            : 0,
+                    missedWindowHours: switch (method) {
+                      'minipildora' => 3,
+                      'pastilla_combinada' => 12,
+                      _ => 24,
+                    },
+                    renewalDateIso:
+                        next == UserGoalMode.hormonalLargaDuracion ||
+                                next == UserGoalMode.diuCobre
+                            ? LocalDateUtil.toIso(renewalDate)
+                            : null,
+                    deactivateCurrentMethod: activeMethodCode != null,
+                  ),
+                );
+              },
+              child: const Text('Aplicar cambio'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _methodLabel(String code) => switch (code) {
+        'pastilla_combinada' => 'pastilla combinada',
+        'minipildora' => 'minipíldora',
+        'inyeccion_mensual' => 'inyección mensual',
+        'inyeccion_trimestral' => 'inyección trimestral',
+        'implante' => 'implante subdérmico',
+        'diu_cobre' => 'DIU de cobre',
+        _ => code,
+      };
 
   Future<void> _addReminderDialog(BuildContext context, WidgetRef ref) async {
     var tipo = 'anticonceptivo';
@@ -691,46 +981,14 @@ class ProfileScreen extends ConsumerWidget {
         backupPassword: password,
       );
       if (!context.mounted) return;
-      await showDialog<void>(
+      // Código de recuperación no descartable: exige confirmación explícita
+      // de que se guardó antes de dejar cerrar el diálogo.
+      await _showRecoveryCodeDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Guarda tu código de recuperación'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  res.uploaded
-                      ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
-                      : 'Cifrado configurado localmente; el respaldo se subirá al completar la sesión OAuth.',
-                ),
-                const SizedBox(height: 12),
-                SelectableText(
-                  res.recoveryCode,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
-                  style: TextStyle(fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                await ScreenSecurityService.copySensitiveText(
-                  res.recoveryCode,
-                  label: 'Código de recuperación Lúa',
-                );
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('Copiar y cerrar'),
-            ),
-          ],
-        ),
+        recoveryCode: res.recoveryCode,
+        introText: res.uploaded
+            ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
+            : 'Cifrado configurado localmente; el respaldo se subirá al completar la sesión OAuth.',
       );
     } catch (_) {
       if (context.mounted) {
@@ -797,6 +1055,36 @@ class ProfileScreen extends ConsumerWidget {
     final secret = secretCtrl.text;
     _disposeControllerLater(secretCtrl);
     if (ok != true || secret.isEmpty) return;
+
+    // Confirmación de reemplazo (Fase 1): restaurar borra primero todo el
+    // historial local; la usuaria debe saber exactamente qué se pierde.
+    final replaceConfirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(
+          Icons.sync_problem_rounded,
+          color: LuaColors.pregnancyPostpartum.accessibleText,
+        ),
+        title: const Text('Reemplazar tu historial local'),
+        content: const Text(
+          'El respaldo de Drive reemplazará por completo los datos de este teléfono: '
+          'periodos, registros diarios, síntomas, intimidad, embarazo, anticoncepción, '
+          'recordatorios y tu perfil.\n\n'
+          'Lo que tengas ahora y no esté en el respaldo se perderá. ¿Deseas continuar?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sí, reemplazar'),
+          ),
+        ],
+      ),
+    );
+    if (replaceConfirmed != true || !context.mounted) return;
 
     try {
       final connected = await drive.connectGoogleAccount();
@@ -969,6 +1257,14 @@ class ProfileScreen extends ConsumerWidget {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Respaldo local cifrado guardado correctamente.')),
         );
+        // El archivo ya existe con este código: se exige confirmación
+        // explícita de que se guardó antes de continuar.
+        await _showRecoveryCodeDialog(
+          context: context,
+          recoveryCode: recovery,
+          introText:
+              'Respaldo local cifrado guardado correctamente. Este código abre tu archivo .luabackup si olvidas la contraseña.',
+        );
       }
     } catch (_) {
       if (context.mounted) {
@@ -1034,6 +1330,36 @@ class ProfileScreen extends ConsumerWidget {
     final secret = secretCtrl.text;
     _disposeControllerLater(secretCtrl);
     if (ok != true || secret.isEmpty) return;
+
+    // Confirmación de reemplazo (Fase 1): restaurar borra primero todo el
+    // historial local; la usuaria debe saber exactamente qué se pierde.
+    final replaceConfirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(
+          Icons.sync_problem_rounded,
+          color: LuaColors.pregnancyPostpartum.accessibleText,
+        ),
+        title: const Text('Reemplazar tu historial local'),
+        content: const Text(
+          'El archivo .luabackup reemplazará por completo los datos de este teléfono: '
+          'periodos, registros diarios, síntomas, intimidad, embarazo, anticoncepción, '
+          'recordatorios y tu perfil.\n\n'
+          'Lo que tengas ahora y no esté en el respaldo se perderá. ¿Deseas continuar?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sí, reemplazar'),
+          ),
+        ],
+      ),
+    );
+    if (replaceConfirmed != true || !context.mounted) return;
 
     try {
       final res = useRecovery
@@ -1235,4 +1561,28 @@ class ProfileScreen extends ConsumerWidget {
         return 'Recordatorio';
     }
   }
+}
+
+/// Configuración explícita resultante del asistente de cambio de modo clínico
+/// (UI-050). `method == null` significa que el nuevo modo no configura
+/// anticoncepción; `deactivateCurrentMethod` indica si el asistente avisó y
+/// confirmó la desactivación del método vigente.
+class _GoalModeSwitchPlan {
+  const _GoalModeSwitchPlan({
+    required this.method,
+    required this.startDateIso,
+    required this.activeDays,
+    required this.pauseDays,
+    required this.missedWindowHours,
+    required this.deactivateCurrentMethod,
+    this.renewalDateIso,
+  });
+
+  final String? method;
+  final String startDateIso;
+  final int activeDays;
+  final int pauseDays;
+  final int missedWindowHours;
+  final bool deactivateCurrentMethod;
+  final String? renewalDateIso;
 }
