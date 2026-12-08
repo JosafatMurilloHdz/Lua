@@ -3,29 +3,46 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_alert_card.dart';
+import '../../core/ui/lua_button.dart';
+import '../../core/ui/lua_card.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import 'fluids_catalog_data.dart';
 
-/// Catálogo visual de los 12 fluidos cervicales y tipos de sangrado,
-/// conectado directamente con el registro diario y el reajuste prudente de ventana fértil.
+/// Catálogo de fluidos y sangrado (PLAN.md §5.8): filtros, tarjetas compactas
+/// con detalle separado del registro (UI-061), confirmación de reemplazo con
+/// fecha elegible y deshacer (UI-062) y acción médica inmediata para las
+/// alertas (UI-063). Un periodo nunca se inicia por accidente.
 class FluidsCatalogScreen extends ConsumerStatefulWidget {
   const FluidsCatalogScreen({super.key});
 
   @override
-  ConsumerState<FluidsCatalogScreen> createState() => _FluidsCatalogScreenState();
+  ConsumerState<FluidsCatalogScreen> createState() =>
+      _FluidsCatalogScreenState();
 }
 
 class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
   String _filter = 'todos';
 
+  bool _isSpottingItem(FluidCatalogItem item) =>
+      item.id == 'rosado_spotting' || item.id == 'marron_oxidado';
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final bright = theme.brightness;
+    final todayIso = ref.watch(todayIsoProvider);
+    final fluids = ref.watch(fluidsProvider).valueOrNull ?? const [];
+    final logs = ref.watch(dailyLogsProvider).valueOrNull ?? const [];
     final filtered = kFluidsCatalog.where((item) {
-      if (_filter == 'fertil') return item.severity == FluidAlertSeverity.fertilePeak;
+      if (_filter == 'fertil') {
+        return item.severity == FluidAlertSeverity.fertilePeak;
+      }
       if (_filter == 'sangrado') return item.isBleeding;
       if (_filter == 'alerta') {
         return item.severity == FluidAlertSeverity.medicalAlert ||
@@ -33,6 +50,33 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
       }
       return true;
     }).toList();
+
+    // Registro actual del día (PLAN.md §5.8): nunca se registran dos cosas
+    // sin saberlo.
+    FluidosRegistrado? todayFluidRow;
+    for (final f in fluids) {
+      if (f.fecha == todayIso) {
+        todayFluidRow = f;
+        break;
+      }
+    }
+    RegistrosDiario? todayBleedingRow;
+    for (final l in logs) {
+      if (l.fecha == todayIso) {
+        todayBleedingRow = l;
+        break;
+      }
+    }
+    final hasBleedingToday = todayBleedingRow != null &&
+        (todayBleedingRow.intensidadSangrado > 0 || todayBleedingRow.esSpotting);
+
+    String? todayLabel;
+    if (todayFluidRow != null) {
+      final match = kFluidsCatalog
+          .where((i) => i.id == todayFluidRow!.colorObservado)
+          .toList();
+      todayLabel = match.isNotEmpty ? match.first.title : null;
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Catálogo de Fluidos y Sangrado')),
@@ -53,56 +97,85 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
               ],
             ),
           ),
+          if (todayLabel != null || hasBleedingToday)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: LuaAlertCard(
+                level: LuaAlertLevel.informative,
+                title: todayLabel != null
+                    ? 'Hoy registraste: $todayLabel'
+                    : 'Hoy registraste sangrado',
+                body: todayLabel != null
+                    ? 'Si registras otro fluido para hoy, te pediremos confirmación para reemplazarlo.'
+                    : 'Si registras otro sangrado para hoy, te pediremos confirmación para reemplazarlo.',
+                actions: [
+                  LuaButton.text(
+                    label: 'Quitar registro de hoy',
+                    icon: Icons.undo_rounded,
+                    onPressed: () => _removeTodayRecord(
+                      fluidRow: todayFluidRow,
+                      bleedingRow: hasBleedingToday ? todayBleedingRow : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
             child: ListView.builder(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               itemCount: filtered.length,
               itemBuilder: (context, i) {
                 final item = filtered[i];
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
+                // Tarjeta compacta (UI-061): tocar la tarjeta abre el detalle,
+                // nunca registra. El registro es un botón explícito.
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: LuaCard(
+                    onTap: () => _showDetail(item),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            SvgPicture.string(item.svgIcon, width: 52, height: 52),
+                            SvgPicture.string(
+                              item.svgIcon,
+                              width: 52,
+                              height: 52,
+                            ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(item.title, style: theme.textTheme.titleMedium),
+                                  Text(
+                                    item.title,
+                                    style: theme.textTheme.titleMedium,
+                                  ),
                                   const SizedBox(height: 4),
-                                  _severityBadge(item.severity),
+                                  _severityBadge(bright, item.severity),
                                 ],
                               ),
                             ),
+                            const Icon(Icons.chevron_right_rounded),
                           ],
                         ),
-                        const SizedBox(height: 10),
-                        Text('Apariencia y textura: ${item.appearanceTexture}',
-                            style: theme.textTheme.bodyMedium),
-                        const SizedBox(height: 6),
-                        Text('Qué suele significar: ${item.bodyMeaning}',
-                            style: theme.textTheme.bodyLarge),
                         const SizedBox(height: 6),
                         Text(
-                          item.suggestedAction,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: _severityColor(item.severity),
+                          item.appearanceTexture,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(height: 10),
                         Align(
                           alignment: Alignment.centerRight,
-                          child: FilledButton.tonalIcon(
-                            onPressed: () => _registerFluidToday(context, item),
-                            icon: const Icon(Icons.add_task_rounded, size: 18),
-                            label: const Text('Registrar hoy'),
+                          child: LuaButton.tonal(
+                            label: 'Registrar',
+                            icon: Icons.add_task_rounded,
+                            onPressed: () => _registerFlow(item),
                           ),
                         ),
                       ],
@@ -125,13 +198,29 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
     );
   }
 
-  Widget _severityBadge(FluidAlertSeverity s) {
+  /// Color de severidad por brillo: las alertas usan colores semánticos,
+  /// nunca de fase (PLAN.md §2.6).
+  Color _severityColor(Brightness bright, FluidAlertSeverity s) => switch (s) {
+        FluidAlertSeverity.normal => LuaTokens.inkTertiaryOf(bright),
+        FluidAlertSeverity.fertilePeak => _phaseOf(bright).accessibleText,
+        FluidAlertSeverity.watch => LuaTokens.semanticWarningOf(bright).on,
+        FluidAlertSeverity.medicalAlert =>
+          LuaTokens.semanticCriticalOf(bright).on,
+        FluidAlertSeverity.priorityAlert =>
+          LuaTokens.semanticCriticalOf(bright).on,
+      };
+
+  PhasePalette _phaseOf(Brightness bright) => bright == Brightness.dark
+      ? LuaTokens.darkPhaseFor(LuaVisualPhase.fertile)
+      : LuaColors.fertile;
+
+  Widget _severityBadge(Brightness bright, FluidAlertSeverity s) {
     final (label, color) = switch (s) {
-      FluidAlertSeverity.normal => ('Fisiológico normal', LuaColors.calmFollicular.accessibleText),
-      FluidAlertSeverity.fertilePeak => ('Señal fértil alta', LuaColors.fertile.accessibleText),
-      FluidAlertSeverity.watch => ('Vigilancia suave', LuaColors.pregnancyPostpartum.accessibleText),
-      FluidAlertSeverity.medicalAlert => ('Alerta médica', LuaColors.menstrual.accessibleText),
-      FluidAlertSeverity.priorityAlert => ('Alerta prioritaria', const Color(0xFF991B1B)),
+      FluidAlertSeverity.normal => ('Fisiológico normal', _severityColor(bright, s)),
+      FluidAlertSeverity.fertilePeak => ('Señal fértil alta', _severityColor(bright, s)),
+      FluidAlertSeverity.watch => ('Vigilancia suave', _severityColor(bright, s)),
+      FluidAlertSeverity.medicalAlert => ('Alerta médica', _severityColor(bright, s)),
+      FluidAlertSeverity.priorityAlert => ('Alerta prioritaria', _severityColor(bright, s)),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -146,43 +235,321 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
     );
   }
 
-  Color _severityColor(FluidAlertSeverity s) {
-    switch (s) {
-      case FluidAlertSeverity.normal:
-        return LuaColors.calmFollicular.accessibleText;
-      case FluidAlertSeverity.fertilePeak:
-        return LuaColors.fertile.accessibleText;
-      case FluidAlertSeverity.watch:
-        return LuaColors.pregnancyPostpartum.accessibleText;
-      case FluidAlertSeverity.medicalAlert:
-      case FluidAlertSeverity.priorityAlert:
-        return LuaColors.menstrual.accessibleText;
-    }
+  /// Detalle completo del fluido (UI-061): tocar la tarjeta nunca registra.
+  Future<void> _showDetail(FluidCatalogItem item) async {
+    final theme = Theme.of(context);
+    final bright = theme.brightness;
+    final isAlert = item.severity == FluidAlertSeverity.medicalAlert ||
+        item.severity == FluidAlertSeverity.priorityAlert;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: theme.colorScheme.surface,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.onSurfaceVariant
+                        .withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SvgPicture.string(item.svgIcon, width: 64, height: 64),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.title,
+                          style: theme.textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 6),
+                        _severityBadge(bright, item.severity),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Apariencia y textura',
+                style: theme.textTheme.labelLarge,
+              ),
+              const SizedBox(height: 4),
+              Text(item.appearanceTexture, style: theme.textTheme.bodyMedium),
+              const SizedBox(height: 12),
+              Text('Qué suele significar', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 4),
+              Text(item.bodyMeaning, style: theme.textTheme.bodyLarge),
+              // UI-063: la acción médica inmediata, visible en el detalle.
+              if (isAlert) ...[
+                const SizedBox(height: 16),
+                LuaAlertCard(
+                  level: item.severity == FluidAlertSeverity.priorityAlert
+                      ? LuaAlertLevel.priorityCare
+                      : LuaAlertLevel.consultationSuggested,
+                  title: 'Atención médica recomendada',
+                  body: item.suggestedAction,
+                ),
+              ],
+              if (item.isBleeding && !_isSpottingItem(item)) ...[
+                const SizedBox(height: 16),
+                const LuaAlertCard(
+                  level: LuaAlertLevel.informative,
+                  title: 'Nunca se inicia un periodo por accidente',
+                  body:
+                      'Al registrar este sangrado te preguntaremos si quieres iniciar tu periodo. Sin tu confirmación, solo queda el registro del día.',
+                ),
+              ],
+              const SizedBox(height: 20),
+              LuaButton.primary(
+                label: 'Registrar este fluido',
+                icon: Icons.add_task_rounded,
+                expanded: true,
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _registerFlow(item);
+                },
+              ),
+              const SizedBox(height: 8),
+              LuaButton.text(
+                label: 'Cerrar',
+                expanded: true,
+                onPressed: () => Navigator.pop(ctx),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
-  Future<void> _registerFluidToday(BuildContext context, FluidCatalogItem item) async {
-    final today = ref.read(todayIsoProvider);
+  /// Registro con confirmación, fecha elegible y deshacer (UI-062). Un
+  /// periodo solo se inicia con la casilla explícita (PLAN.md §5.8).
+  Future<void> _registerFlow(FluidCatalogItem item) async {
     final db = ref.read(appDatabaseProvider);
-    final profile = ref.read(userProfileProvider).valueOrNull;
-    final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
+    final domain = ref.read(periodDomainServiceProvider);
+    final goalMode = UserGoalMode.fromDb(
+      ref.read(userProfileProvider).valueOrNull?.modoObjetivo ?? 'ciclo',
+    );
 
-    if (item.isBleeding) {
-      final isSpotting = item.id == 'rosado_spotting' || item.id == 'marron_oxidado';
-      final isPregnant = goalMode == UserGoalMode.embarazo;
-      await ref.read(periodDomainServiceProvider).logDailyBleeding(
-            dateIso: today,
-            intensity: isSpotting ? 1 : 2,
-            isSpotting: isSpotting,
-            bleedingType: item.dbCategory,
-            startPeriodIfFlow: !isSpotting && !isPregnant,
-          );
-      if (isPregnant && context.mounted) {
+    final isSpotting = _isSpottingItem(item);
+    final isPregnancyLike = goalMode == UserGoalMode.embarazo ||
+        goalMode == UserGoalMode.posparto;
+    final mayStartPeriod = item.isBleeding && !isSpotting && !isPregnancyLike;
+    var startPeriod = mayStartPeriod;
+    var dateIso = ref.read(todayIsoProvider);
+
+    // ¿Ya existe un registro en la fecha? (confirmación de reemplazo)
+    FluidosRegistrado? prevFluid;
+    RegistrosDiario? prevLog;
+    Future<void> loadExisting() async {
+      if (item.isBleeding) {
+        prevLog = await (db.select(db.registrosDiarios)
+              ..where((t) => t.fecha.equals(dateIso)))
+            .getSingleOrNull();
+      } else {
+        prevFluid = await (db.select(db.fluidosRegistrados)
+              ..where((t) => t.fecha.equals(dateIso)))
+            .getSingleOrNull();
+      }
+    }
+
+    await loadExisting();
+
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text('Registrar “${item.title}”'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!item.isBleeding &&
+                    prevFluid != null) ...[
+                  const Text(
+                    'Ya tienes un fluido registrado en esta fecha; el nuevo registro lo reemplazará.',
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (item.isBleeding &&
+                    prevLog != null &&
+                    (prevLog!.intensidadSangrado > 0 || prevLog!.esSpotting)) ...[
+                  const Text(
+                    'Ya tienes un sangrado registrado en esta fecha; el nuevo registro lo reemplazará.',
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Fecha: ${LocalDateUtil.formatDayMonthEs(dateIso)}',
+                        style: Theme.of(ctx).textTheme.titleMedium,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        final now = DateTime.now();
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: now,
+                          firstDate: now.subtract(const Duration(days: 365)),
+                          lastDate: now,
+                          locale: const Locale('es'),
+                          helpText: 'Fecha del registro',
+                        );
+                        if (picked == null) return;
+                        dateIso = LocalDateUtil.toIso(picked);
+                        await loadExisting();
+                        setDialog(() {});
+                      },
+                      child: const Text('Cambiar'),
+                    ),
+                  ],
+                ),
+                if (mayStartPeriod)
+                  CheckboxListTile(
+                    value: startPeriod,
+                    onChanged: (v) =>
+                        setDialog(() => startPeriod = v ?? false),
+                    title: const Text('Este sangrado inicia mi periodo'),
+                    subtitle: const Text(
+                      'Puedes dejarlo sin marcar para registrar solo el día.',
+                    ),
+                  ),
+                if (item.isBleeding && isPregnancyLike)
+                  const LuaAlertCard(
+                    level: LuaAlertLevel.consultationSuggested,
+                    title: 'Durante el embarazo o posparto',
+                    body:
+                        'El sangrado vaginal en esta etapa merece valoración médica pronta. Lúa guardará el registro sin alterar tu seguimiento gestacional.',
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Registrar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    // Periodos que empiezan ese día antes de la escritura: permite detectar
+    // el que esta acción cree y ofrecer deshacerlo de verdad.
+    final periodsBefore = await (db.select(db.periodosConfirmados)
+          ..where((t) => t.fechaInicio.equals(dateIso)))
+        .get();
+    final idsBefore = periodsBefore.map((p) => p.idPeriodo).toSet();
+
+    try {
+      if (item.isBleeding) {
+        await domain.logDailyBleeding(
+          dateIso: dateIso,
+          intensity: isSpotting ? 1 : 2,
+          isSpotting: isSpotting,
+          bleedingType: item.dbCategory,
+          startPeriodIfFlow: startPeriod,
+        );
+      } else {
+        await db.transaction(() async {
+          await (db.delete(db.fluidosRegistrados)
+                ..where((t) => t.fecha.equals(dateIso)))
+              .go();
+          await db.into(db.fluidosRegistrados).insert(
+                FluidosRegistradosCompanion.insert(
+                  fecha: dateIso,
+                  categoriaFluido: item.dbCategory,
+                  colorObservado: Value(item.id),
+                  olorInusual: Value(
+                    item.id != 'blanco_grumoso' &&
+                        (item.severity == FluidAlertSeverity.medicalAlert ||
+                            item.severity == FluidAlertSeverity.priorityAlert),
+                  ),
+                ),
+              );
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo guardar el registro. Intenta de nuevo.'),
+          ),
+        );
+      }
+      return;
+    }
+
+    // Periodo creado por esta acción (si la casilla lo pidió).
+    final periodsAfter = await (db.select(db.periodosConfirmados)
+          ..where((t) => t.fechaInicio.equals(dateIso)))
+        .get();
+    final createdPeriodIds = periodsAfter
+        .map((p) => p.idPeriodo)
+        .where((id) => !idsBefore.contains(id))
+        .toSet();
+
+    if (!mounted) return;
+    // UI-063: la acción médica inmediata aparece AL REGISTRAR, no solo en el
+    // detalle.
+    final isAlert = item.severity == FluidAlertSeverity.medicalAlert ||
+        item.severity == FluidAlertSeverity.priorityAlert;
+    if (isAlert) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: Icon(
+            Icons.local_hospital_rounded,
+            color: LuaTokens.semanticCriticalOf(
+              Theme.of(ctx).brightness,
+            ).on,
+          ),
+          title: Text('Sobre “${item.title}”'),
+          content: Text(item.suggestedAction),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Entendido'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (isPregnancyLike && item.isBleeding) {
+      if (mounted) {
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('Sangrado durante el embarazo'),
+            title: const Text('Sangrado durante el embarazo o posparto'),
             content: const Text(
-              'El sangrado vaginal durante el embarazo es una señal que conviene comentar cuanto antes con tu médica u obstetra para descartar complicaciones. Lúa guardó la nota sin alterar tu seguimiento gestacional.',
+              'El sangrado vaginal en esta etapa es una señal que conviene comentar cuanto antes con tu médica u obstetra para descartar complicaciones. '
+              'Lúa guardó la nota sin alterar tu seguimiento gestacional.',
             ),
             actions: [
               FilledButton(
@@ -192,36 +559,142 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
             ],
           ),
         );
-        return;
       }
-    } else {
-      await db.transaction(() async {
-        await (db.delete(db.fluidosRegistrados)..where((t) => t.fecha.equals(today))).go();
-        await db.into(db.fluidosRegistrados).insert(
-              FluidosRegistradosCompanion.insert(
-                fecha: today,
-                categoriaFluido: item.dbCategory,
-                colorObservado: Value(item.id),
-                olorInusual: Value(
-                  item.id != 'blanco_grumoso' &&
-                      (item.severity == FluidAlertSeverity.medicalAlert ||
-                          item.severity == FluidAlertSeverity.priorityAlert),
-                ),
-              ),
-            );
-      });
     }
 
-    if (context.mounted) {
+    if (!mounted) return;
+    final dateLabel = LocalDateUtil.formatDayMonthEs(dateIso);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('“${item.title}” guardado para el $dateLabel.'),
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(
+          label: 'Deshacer',
+          onPressed: () => _undoRegister(
+            item: item,
+            dateIso: dateIso,
+            prevFluid: prevFluid,
+            prevLog: prevLog,
+            createdPeriodIds: createdPeriodIds,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Revierte el registro de fluido/sangrado y el periodo que haya creado
+  /// (UI-062): deshacer de verdad, no solo el estado visual.
+  Future<void> _undoRegister({
+    required FluidCatalogItem item,
+    required String dateIso,
+    required FluidosRegistrado? prevFluid,
+    required RegistrosDiario? prevLog,
+    required Set<int> createdPeriodIds,
+  }) async {
+    final db = ref.read(appDatabaseProvider);
+    final domain = ref.read(periodDomainServiceProvider);
+    try {
+      for (final id in createdPeriodIds) {
+        await domain.deletePeriod(id);
+      }
+      if (item.isBleeding) {
+        if (prevLog == null) {
+          await domain.logDailyBleeding(
+            dateIso: dateIso,
+            intensity: 0,
+            isSpotting: false,
+            bleedingType: 'ninguno',
+          );
+        } else {
+          await domain.logDailyBleeding(
+            dateIso: dateIso,
+            intensity: prevLog.intensidadSangrado,
+            isSpotting: prevLog.esSpotting,
+            bleedingType: prevLog.tipoSangrado,
+          );
+        }
+      } else {
+        await db.transaction(() async {
+          await (db.delete(db.fluidosRegistrados)
+                ..where((t) => t.fecha.equals(dateIso)))
+              .go();
+          if (prevFluid != null) {
+            await db.into(db.fluidosRegistrados).insert(prevFluid);
+          }
+        });
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Registro revertido.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo revertir el registro.'),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Quita el registro del día desde el banner superior, con deshacer.
+  Future<void> _removeTodayRecord({
+    required FluidosRegistrado? fluidRow,
+    required RegistrosDiario? bleedingRow,
+  }) async {
+    if (fluidRow == null && bleedingRow == null) return;
+    final db = ref.read(appDatabaseProvider);
+    final domain = ref.read(periodDomainServiceProvider);
+    final dateIso = ref.read(todayIsoProvider);
+    try {
+      if (fluidRow != null) {
+        await (db.delete(db.fluidosRegistrados)
+              ..where((t) => t.fecha.equals(dateIso)))
+            .go();
+      }
+      if (bleedingRow != null) {
+        await domain.logDailyBleeding(
+          dateIso: dateIso,
+          intensity: 0,
+          isSpotting: false,
+          bleedingType: 'ninguno',
+        );
+      }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            item.severity == FluidAlertSeverity.fertilePeak
-                ? '"${item.title}" guardado. Ventana fértil actualizada si aplica.'
-                : '"${item.title}" guardado para hoy.',
+          content: const Text('Registro de hoy eliminado.'),
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'Deshacer',
+            onPressed: () async {
+              try {
+                if (fluidRow != null) {
+                  await db.into(db.fluidosRegistrados).insert(fluidRow);
+                }
+                if (bleedingRow != null) {
+                  await domain.logDailyBleeding(
+                    dateIso: dateIso,
+                    intensity: bleedingRow.intensidadSangrado,
+                    isSpotting: bleedingRow.esSpotting,
+                    bleedingType: bleedingRow.tipoSangrado,
+                  );
+                }
+              } catch (_) {}
+            },
           ),
         ),
       );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo eliminar el registro de hoy.'),
+          ),
+        );
+      }
     }
   }
 }
