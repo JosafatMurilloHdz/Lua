@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,8 +8,10 @@ import '../../core/ui/lua_alert_card.dart';
 import '../../core/ui/lua_button.dart';
 import '../../core/ui/lua_card.dart';
 import '../../core/ui/lua_empty_state.dart';
+import '../../core/ui/lua_progress_dialog.dart';
 import '../../core/ui/lua_section_header.dart';
-import '../../shared/widgets/incognito_text_field.dart';
+import '../../core/ui/lua_status_pill.dart';
+import '../../core/ui/lua_text_field.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import '../health_alerts/gynecological_pdf_service.dart';
 import '../health_alerts/health_alerts_detector.dart';
@@ -56,19 +56,6 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
       .replaceAll('ü', 'u')
       .replaceAll('ñ', 'n')
       .trim();
-
-  static PhasePalette _lightPhaseFor(LuaVisualPhase phase) => switch (phase) {
-        LuaVisualPhase.menstrual => LuaColors.menstrual,
-        LuaVisualPhase.calmFollicular => LuaColors.calmFollicular,
-        LuaVisualPhase.fertile => LuaColors.fertile,
-        LuaVisualPhase.ovulation => LuaColors.ovulation,
-        LuaVisualPhase.pregnancyPostpartum => LuaColors.pregnancyPostpartum,
-      };
-
-  static PhasePalette _phasePaletteOf(Brightness bright, LuaVisualPhase phase) =>
-      bright == Brightness.dark
-          ? LuaTokens.darkPhaseFor(phase)
-          : _lightPhaseFor(phase);
 
   LuaAlertLevel _alertLevelOf(PreventiveAlertLevel level) => switch (level) {
         PreventiveAlertLevel.informative => LuaAlertLevel.informative,
@@ -220,11 +207,11 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
     ];
 
     bool matches(_ContentEntry e) {
-      if (e.title.toLowerCase().contains(query) ||
-          e.subtitle.toLowerCase().contains(query)) {
+      if (_normalize(e.title).contains(query) ||
+          _normalize(e.subtitle).contains(query)) {
         return true;
       }
-      return e.keywords.any((k) => k.contains(query));
+      return e.keywords.any((k) => _normalize(k).contains(query));
     }
 
     // Contenido recomendado según el modo (PLAN.md §5.7): primero lo útil
@@ -248,14 +235,13 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
         children: [
           // Buscador de contenidos (UI-060): filtra guías y herramientas.
-          IncognitoTextField(
+          LuaTextField(
             controller: _searchCtrl,
+            clearable: true,
             onChanged: (v) => setState(() => _searchQuery = v),
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search_rounded),
-              hintText: 'Buscar guía, fluido, alivio, informe…',
-              isDense: true,
-            ),
+            onCleared: () => setState(() => _searchQuery = ''),
+            prefixIcon: const Icon(Icons.search_rounded),
+            hint: 'Buscar guía, fluido, alivio, informe…',
           ),
           const SizedBox(height: LuaSpacing.md),
 
@@ -267,10 +253,18 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
                 title: 'Sin resultados',
                 description:
                     'Ninguna guía o herramienta coincide con “$_searchQuery”. Prueba con otra palabra.',
+                action: LuaButton.text(
+                  label: 'Limpiar búsqueda',
+                  icon: Icons.clear_rounded,
+                  onPressed: () {
+                    _searchCtrl.clear();
+                    setState(() => _searchQuery = '');
+                  },
+                ),
                 expanded: false,
               )
             else ...[
-              LuaSectionHeader(title: 'Resultados de la búsqueda'),
+              const LuaSectionHeader(title: 'Resultados de la búsqueda'),
               const SizedBox(height: LuaSpacing.sm),
               for (final e in matched)
                 _HubCard(
@@ -281,7 +275,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
           ] else ...[
             _buildAlertsSection(theme, alerts),
             const SizedBox(height: LuaSpacing.lg),
-            LuaSectionHeader(title: 'Guías de salud'),
+            const LuaSectionHeader(title: 'Guías de salud'),
             const SizedBox(height: LuaSpacing.sm),
             for (final e in orderedGuides)
               _HubCard(
@@ -289,7 +283,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
                 recommended: e.recommendedFor.contains(goalMode),
               ),
             const SizedBox(height: LuaSpacing.lg),
-            LuaSectionHeader(title: 'Para ti'),
+            const LuaSectionHeader(title: 'Para ti'),
             const SizedBox(height: LuaSpacing.sm),
             for (final e in personal) _HubCard(entry: e, recommended: false),
           ],
@@ -325,7 +319,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
         const SizedBox(height: LuaSpacing.sm),
         if (alerts.isEmpty)
           // Estado `sinAlertas`: sin datos inventados y sin falsa seguridad.
-          LuaAlertCard(
+          const LuaAlertCard(
             level: LuaAlertLevel.informative,
             title: 'Sin observaciones preventivas por ahora',
             body:
@@ -333,25 +327,29 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
                 '“Sin pendientes” no significa “día seguro”.',
           )
         else if (!expanded)
-          LuaCard(
-            onTap: () => setState(() => _alertsExpandedByUser = true),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.health_and_safety_outlined,
-                  size: 24,
-                  color: theme.colorScheme.onSurface,
-                ),
-                const SizedBox(width: LuaSpacing.md),
-                Expanded(
-                  child: Text(
-                    '${alerts.length} observacion${alerts.length == 1 ? '' : 'es'} '
-                    'preventiva${alerts.length == 1 ? '' : 's'} de tu historial',
-                    style: theme.textTheme.titleMedium,
+          Semantics(
+            expanded: false,
+            child: LuaCard(
+              onTap: () => setState(() => _alertsExpandedByUser = true),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.health_and_safety_outlined,
+                    size: 24,
+                    color: theme.colorScheme.onSurface,
                   ),
-                ),
-                const Icon(Icons.expand_more_rounded),
-              ],
+                  const SizedBox(width: LuaSpacing.md),
+                  Expanded(
+                    child: Text(
+                      alerts.length == 1
+                          ? '1 observación preventiva de tu historial'
+                          : '${alerts.length} observaciones preventivas de tu historial',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                  const Icon(Icons.expand_more_rounded),
+                ],
+              ),
             ),
           )
         else
@@ -379,6 +377,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
         title: Text(alert.title),
         // Scrollable (UI-070): con texto grande del sistema no debe
         // desbordarse el diálogo.
@@ -422,6 +421,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
           title: const Text('Informe Ginecológico en PDF'),
           // Scrollable + progreso (UI-070): reflow con texto del sistema grande.
           content: SingleChildScrollView(
@@ -431,7 +431,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
               children: [
                 const Text(
                   'El PDF se genera 100 % sin conexión y sale sin cifrar para que puedas imprimirlo o mostrarlo en consulta. '
-                  'Al cerrar la hoja de compartir, Lúa eliminará de inmediato la copia temporal de la caché.',
+                  'Después de compartirlo, Lúa limpiará automáticamente la copia temporal de la caché.',
                 ),
                 const SizedBox(height: 12),
                 SegmentedButton<int>(
@@ -460,37 +460,17 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
     );
     if (proceed != true || !context.mounted) return;
 
-    // Progreso visible y no descartable mientras genera (UI-070): nunca una
-    // pantalla congelada sin explicación.
-    unawaited(
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => PopScope(
-          canPop: false,
-          child: AlertDialog(
-            content: Row(
-              children: [
-                const SizedBox(
-                  height: 22,
-                  width: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2.4),
-                ),
-                const SizedBox(width: LuaSpacing.lg),
-                Expanded(child: Text('Generando tu informe…')),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
     try {
-      await GynecologicalPdfService(
-        biometricLockService: ref.read(biometricLockServiceProvider),
-      ).exportAndShareFromDatabase(
-        db: ref.read(appDatabaseProvider),
-        analysis: analysis,
-        monthsRange: months,
+      await showLuaProgressDialog<void>(
+        context: context,
+        message: 'Generando tu informe…',
+        task: () => GynecologicalPdfService(
+          biometricLockService: ref.read(biometricLockServiceProvider),
+        ).exportAndShareFromDatabase(
+          db: ref.read(appDatabaseProvider),
+          analysis: analysis,
+          monthsRange: months,
+        ),
       );
     } catch (_) {
       if (context.mounted) {
@@ -499,10 +479,6 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
             content: Text('No se pudo generar o compartir el informe PDF. Intenta de nuevo.'),
           ),
         );
-      }
-    } finally {
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
       }
     }
   }
@@ -541,8 +517,7 @@ class _HubCard extends StatelessWidget {
     final bright = theme.brightness;
     // Fase clara en modo claro y nocturna en modo oscuro (PLAN.md §5.7):
     // sin superficies claras hardcodeadas en oscuro.
-    final palette =
-        _BodyGuideScreenState._phasePaletteOf(bright, entry.phase);
+    final palette = LuaTokens.phaseOf(bright, entry.phase);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: LuaSpacing.md),
@@ -567,22 +542,12 @@ class _HubCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (recommended) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.surfaceTint,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        'Recomendado para ti',
-                        style: theme.textTheme.labelSmall
-                            ?.copyWith(color: palette.accessibleText),
-                      ),
+                    LuaStatusPill(
+                      text: 'Recomendado para ti',
+                      foreground: palette.accessibleText,
+                      background: palette.surfaceTint,
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 6),
                   ],
                   Text(entry.title, style: theme.textTheme.titleMedium),
                   const SizedBox(height: 3),

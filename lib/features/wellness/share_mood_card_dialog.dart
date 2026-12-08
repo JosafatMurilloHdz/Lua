@@ -4,7 +4,9 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
-import '../../shared/widgets/incognito_text_field.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_card.dart';
+import '../../core/ui/lua_text_field.dart';
 
 /// Opción voluntaria "Compartir mi estado de hoy" sin cuentas ni servidores externos.
 /// Usa por defecto un texto breve y neutro + recordatorio transparente sobre mensajería externa.
@@ -36,8 +38,11 @@ class _ShareMoodCardDialogState extends ConsumerState<ShareMoodCardDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final calmPal = LuaTokens.phaseOf(theme.brightness, LuaVisualPhase.calmFollicular);
     final msg = _messageCtrl.text.trim();
+
     return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
       title: const Text('Compartir mi estado de hoy'),
       content: SingleChildScrollView(
         child: Column(
@@ -48,40 +53,46 @@ class _ShareMoodCardDialogState extends ConsumerState<ShareMoodCardDialog> {
               width: double.infinity,
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: LuaColors.calmFollicular.background,
+                color: calmPal.background,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: LuaColors.calmFollicular.decorative),
+                border: Border.all(color: calmPal.decorative),
               ),
               child: Text(
                 msg.isEmpty ? 'Escribe un mensaje breve...' : '“$msg”',
                 style: theme.textTheme.bodyLarge?.copyWith(
-                  color: LuaColors.inkPrimary,
+                  color: theme.colorScheme.onSurface,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ),
             const SizedBox(height: 12),
-            IncognitoTextField(
+            LuaTextField(
               controller: _messageCtrl,
               maxLines: 2,
+              label: 'Edita tu mensaje',
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: 'Edita tu mensaje'),
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                // Presets completos (UI-071): sin recortes con puntos suspensivos;
-                // la Wrap acomoda el texto entero de cada sugerencia.
-                for (final p in _presets)
-                  ActionChip(
-                    label: Text(p),
-                    onPressed: () => setState(() => _messageCtrl.text = p),
+            for (final p in _presets)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: LuaCard(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  backgroundColor: msg == p
+                      ? theme.colorScheme.primaryContainer
+                      : theme.colorScheme.surface,
+                  onTap: () => setState(() => _messageCtrl.text = p),
+                  child: Text(
+                    p,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: msg == p
+                          ? theme.colorScheme.onPrimaryContainer
+                          : theme.colorScheme.onSurface,
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 12),
+                ),
+              ),
+            const SizedBox(height: 8),
             Text(
               'Nota de privacidad: tú decides exactamente qué enviar. Cualquier mensaje enviado por apps de mensajería externas transita por los servidores de esa app.',
               style: theme.textTheme.labelSmall,

@@ -115,6 +115,7 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final calmPal = LuaTokens.phaseOf(theme.brightness, LuaVisualPhase.calmFollicular);
     final phase = _phases[_phaseIndex];
     // Movimiento reducido (PLAN.md §5.11): el pulso del círculo se suprime si
     // la usuaria o el sistema lo piden; la guía numérica sigue funcionando.
@@ -122,6 +123,9 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
       context,
       ref.watch(userProfileProvider).valueOrNull?.animacionesReducidas ?? false,
     );
+    final circleSize = reduceMotion
+        ? 128.0
+        : (_running ? 156 * phase.$3 : 116.0);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Alivio Rápido · Cólicos y SPM')),
@@ -150,18 +154,22 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                             ? const Duration(seconds: 1)
                             : Duration.zero,
                         curve: Curves.easeInOut,
-                        width: _running ? 156 * phase.$3 : 116,
-                        height: _running ? 156 * phase.$3 : 116,
+                        width: circleSize,
+                        height: circleSize,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: phase.$4.withValues(alpha: 0.22),
                           border: Border.all(color: phase.$4, width: 3),
                         ),
                         alignment: Alignment.center,
-                        child: Text(
-                          _running ? '$_secondsLeft s' : '4-7-8',
-                          style: theme.textTheme.headlineMedium?.copyWith(
-                            color: theme.colorScheme.onSurface,
+                        padding: const EdgeInsets.all(12),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _running ? '$_secondsLeft s' : '4-7-8',
+                            style: theme.textTheme.headlineMedium?.copyWith(
+                              color: theme.colorScheme.onSurface,
+                            ),
                           ),
                         ),
                       ),
@@ -169,9 +177,10 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                   ),
                   const SizedBox(height: 12),
                   // UI-069: el lector de pantalla anuncia los CAMBIOS de fase,
-                  // no cada segundo. El contador es texto visual separado.
+                  // no cada segundo, sin duplicar el texto interno.
                   Semantics(
                     liveRegion: true,
+                    excludeSemantics: true,
                     label: _paused
                         ? 'Guía pausada en ${phase.$1}'
                         : (_running ? phase.$1 : 'Guía lista para iniciar'),
@@ -196,22 +205,44 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                     ),
                   ],
                   const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: _toggleBreathing,
-                    icon: Icon(
-                      _paused
-                          ? Icons.play_arrow_rounded
-                          : (_running
-                              ? Icons.stop_rounded
-                              : Icons.play_arrow_rounded),
-                    ),
-                    label: Text(
-                      _paused
-                          ? 'Reanudar respiración'
-                          : (_running
-                              ? 'Detener guía'
-                              : 'Iniciar respiración 4-7-8'),
-                    ),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _toggleBreathing,
+                        icon: Icon(
+                          _paused
+                              ? Icons.play_arrow_rounded
+                              : (_running
+                                  ? Icons.stop_rounded
+                                  : Icons.play_arrow_rounded),
+                        ),
+                        label: Text(
+                          _paused
+                              ? 'Reanudar respiración'
+                              : (_running
+                                  ? 'Detener guía'
+                                  : 'Iniciar respiración 4-7-8'),
+                        ),
+                      ),
+                      if (_paused)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            _timer?.cancel();
+                            _timer = null;
+                            setState(() {
+                              _running = false;
+                              _paused = false;
+                              _phaseIndex = 0;
+                              _secondsLeft = _phases[0].$2;
+                            });
+                          },
+                          icon: const Icon(Icons.stop_rounded),
+                          label: const Text('Detener'),
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -254,14 +285,14 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
           ),
           const SizedBox(height: 12),
           Card(
-            color: LuaColors.calmFollicular.background,
+            color: calmPal.background,
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(Icons.local_fire_department_rounded,
-                      color: LuaColors.calmFollicular.accessibleText),
+                      color: calmPal.accessibleText),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -270,14 +301,15 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                         Text(
                           'Calor local constante',
                           style: theme.textTheme.titleMedium?.copyWith(
-                            color: LuaColors.calmFollicular.accessibleText,
+                            color: calmPal.accessibleText,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           'Aplicar una bolsa térmica tibia (38–40 °C, siempre cubierta con tela) sobre el vientre bajo durante 15 a 20 minutos relaja el músculo uterino y ayuda a disminuir los cólicos.',
-                          style: theme.textTheme.bodyMedium
-                              ?.copyWith(color: LuaColors.inkPrimary),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurface,
+                          ),
                         ),
                       ],
                     ),

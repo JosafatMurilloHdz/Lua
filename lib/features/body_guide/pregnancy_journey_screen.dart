@@ -6,7 +6,11 @@ import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
-import '../../shared/widgets/incognito_text_field.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_confirm_dialog.dart';
+import '../../core/ui/lua_error_state.dart';
+import '../../core/ui/lua_loading_state.dart';
+import '../../core/ui/lua_text_field.dart';
 import 'knowledge_base_repository.dart';
 
 /// Apartado especial interactivo (100 % sin conexión):
@@ -110,30 +114,12 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
         ),
       ),
       body: _loadError
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.error_outline_rounded, size: 48),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'No se pudo cargar la guía educativa local.',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _loadOfflineData,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('Reintentar'),
-                    ),
-                  ],
-                ),
-              ),
+          ? LuaErrorState(
+              message: 'No se pudo cargar la guía educativa local.',
+              onRetry: _loadOfflineData,
             )
           : _pregnancyData == null || _stagesData == null
-              ? const Center(child: CircularProgressIndicator())
+              ? const LuaLoadingState(label: 'Cargando guía educativa…')
               : TabBarView(
                   controller: _tabController,
                   children: [
@@ -160,6 +146,7 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
   Widget _buildBeforeTab(ThemeData theme) {
     final stages = _stagesData!.beforePregnancy;
     final current = stages[_beforeStageIdx];
+    final isDark = theme.brightness == Brightness.dark;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
@@ -173,8 +160,6 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
             padding: const EdgeInsets.all(16),
             child: Column(
               children: [
-                // Descripción semántica del diagrama (UI-065): el lector de
-                // pantalla narra la fase, no un lienzo vacío.
                 SizedBox(
                   height: 128,
                   width: double.infinity,
@@ -186,6 +171,7 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
                       child: CustomPaint(
                         painter: _CycleAnatomyDiagramPainter(
                           stageIndex: _beforeStageIdx,
+                          isDark: isDark,
                         ),
                       ),
                     ),
@@ -201,14 +187,17 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
                   onChanged: (v) => setState(() => _beforeStageIdx = v.round()),
                 ),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    // Etiquetas con estilo del tema (UI-065): escalan con el
-                    // texto del sistema, sin tamaños fijos.
-                    Text('Menstrual', style: theme.textTheme.labelSmall),
-                    Text('Folicular', style: theme.textTheme.labelSmall),
-                    Text('Ovulación', style: theme.textTheme.labelSmall),
-                    Text('Lútea', style: theme.textTheme.labelSmall),
+                    for (final label in const ['Menstrual', 'Folicular', 'Ovulación', 'Lútea'])
+                      Expanded(
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
                   ],
                 ),
               ],
@@ -247,6 +236,9 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
   }
 
   Widget _buildDuringTab(ThemeData theme, SeguimientoEmbarazoData? activePregnancy) {
+    final bright = theme.brightness;
+    final pregPal = LuaTokens.phaseOf(bright, LuaVisualPhase.pregnancyPostpartum);
+    final critical = LuaTokens.semanticCriticalOf(bright);
     final weekEntry = _pregnancyData!.weeks[_selectedWeek - 1];
     final trimesterLabel = switch (weekEntry.trimester) {
       1 => 'Primer trimestre (semanas 1 a 13)',
@@ -259,35 +251,38 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
       children: [
         if (_currentGestationWeek != null && _currentGestationWeek! > 40) ...[
           Card(
-            color: LuaColors.menstrual.background,
+            color: critical.background,
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Text(
                 'Tu seguimiento marca semana $_currentGestationWeek (embarazo postérmino). '
                 'La guía interactiva cubre hasta la semana 40; mantén control obstétrico cercano.',
-                style: theme.textTheme.bodyMedium?.copyWith(color: LuaColors.inkPrimary),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurface,
+                ),
               ),
             ),
           ),
           const SizedBox(height: 12),
         ],
         Card(
-          color: LuaColors.pregnancyPostpartum.background,
+          color: pregPal.background,
           child: Padding(
             padding: const EdgeInsets.all(18),
             child: Column(
               children: [
                 Text(
                   trimesterLabel,
+                  textAlign: TextAlign.center,
                   style: theme.textTheme.labelLarge?.copyWith(
-                    color: LuaColors.pregnancyPostpartum.accessibleText,
+                    color: pregPal.accessibleText,
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   'Semana ${weekEntry.week} de 40',
                   style: theme.textTheme.headlineMedium?.copyWith(
-                    color: LuaColors.inkPrimary,
+                    color: theme.colorScheme.onSurface,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -373,7 +368,11 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
         const SizedBox(height: 12),
         // Recuadro permanente de signos de alarma obstétrica
         Card(
-          color: LuaColors.menstrual.background,
+          color: critical.background,
+          shape: RoundedRectangleBorder(
+            borderRadius: LuaRadius.card,
+            side: BorderSide(color: critical.border ?? critical.on),
+          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -381,14 +380,13 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
               children: [
                 Row(
                   children: [
-                    Icon(Icons.emergency_rounded,
-                        color: LuaColors.menstrual.accessibleText),
+                    Icon(Icons.emergency_rounded, color: critical.on),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Signos de alarma obstétrica (acudir a valoración inmediata)',
                         style: theme.textTheme.titleMedium?.copyWith(
-                          color: LuaColors.menstrual.accessibleText,
+                          color: critical.on,
                         ),
                       ),
                     ),
@@ -400,15 +398,15 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
                     padding: const EdgeInsets.only(bottom: 5),
                     child: Text(
                       '• $sign',
-                      style: theme.textTheme.bodyMedium
-                          ?.copyWith(color: LuaColors.inkPrimary),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurface,
+                      ),
                     ),
                   ),
               ],
             ),
           ),
         ),
-        // El botón "Terminar seguimiento" se movió al menú del AppBar (UI-067).
       ],
     );
   }
@@ -434,51 +432,58 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
     );
   }
 
-  /// Campo numérico de semana (UI-064): acceso directo sin recorrer el slider.
+  /// Campo numérico de semana (UI-064): acceso directo con error inline.
   Future<void> _goToWeekDialog() async {
     final ctrl = TextEditingController(text: '$_selectedWeek');
+    String? inlineError;
     final picked = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Ir a la semana'),
-        content: IncognitoTextField(
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            hintText: 'Número de semana (1 a 40)',
-            isDense: true,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final n = int.tryParse(ctrl.text.trim());
-              if (n == null || n < 1 || n > 40) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(
-                    content: Text('Escribe un número del 1 al 40.'),
-                  ),
-                );
-                return;
-              }
-              Navigator.pop(ctx, n);
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          scrollable: true,
+          shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
+          title: const Text('Ir a la semana'),
+          content: LuaTextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            hint: 'Número de semana (1 a 40)',
+            errorText: inlineError,
+            onChanged: (_) {
+              if (inlineError != null) setDialog(() => inlineError = null);
             },
-            child: const Text('Ir'),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final n = int.tryParse(ctrl.text.trim());
+                if (n == null || n < 1 || n > 40) {
+                  setDialog(() => inlineError = 'Escribe un número del 1 al 40.');
+                  return;
+                }
+                Navigator.pop(ctx, n);
+              },
+              child: const Text('Ir'),
+            ),
+          ],
+        ),
       ),
     );
-    ctrl.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) => ctrl.dispose());
     if (picked == null || !mounted) return;
     setState(() => _selectedWeek = picked);
   }
 
   Widget _buildPostpartumTab(ThemeData theme) {
+    final bright = theme.brightness;
     final stages = _stagesData!;
+    final critical = LuaTokens.semanticCriticalOf(bright);
+    final ovulationPal = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
+    final fertilePal = LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
       children: [
@@ -508,7 +513,9 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
                               int.parse(l.colorHex.replaceFirst('#', '0xFF')),
                             ),
                             shape: BoxShape.circle,
-                            border: Border.all(color: Colors.black26),
+                            border: Border.all(
+                              color: LuaTokens.borderInteractiveOf(bright),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -528,7 +535,7 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
                 Text(
                   stages.lochiaRedFlags,
                   style: theme.textTheme.labelLarge?.copyWith(
-                    color: LuaColors.menstrual.accessibleText,
+                    color: critical.on,
                   ),
                 ),
               ],
@@ -536,13 +543,21 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
           ),
         ),
         const SizedBox(height: 12),
-        _infoCard(theme, stages.hormonesTitle, stages.hormonesBody,
-            highlightBg: LuaColors.ovulation.background),
+        _infoCard(
+          theme,
+          stages.hormonesTitle,
+          stages.hormonesBody,
+          highlightBg: ovulationPal.background,
+        ),
         const SizedBox(height: 12),
         _infoCard(theme, stages.pelvicTitle, stages.pelvicBody),
         const SizedBox(height: 12),
-        _infoCard(theme, stages.emotionalTitle, stages.emotionalBody,
-            highlightBg: LuaColors.fertile.background),
+        _infoCard(
+          theme,
+          stages.emotionalTitle,
+          stages.emotionalBody,
+          highlightBg: fertilePal.background,
+        ),
       ],
     );
   }
@@ -566,7 +581,7 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
 
   /// Salida discreta y respetuosa ante pérdida gestacional o paso a posparto
   /// (PLAN.md §5.10): acciones neutras y del mismo peso visual, confirmación
-  /// explícita antes de archivar y navegación de apoyo tras una pérdida.
+  /// explícita antes de archivar o pasar a posparto y navegación de apoyo.
   Future<void> _endPregnancyDiscreetDialog(
     BuildContext context,
     SeguimientoEmbarazoData active,
@@ -575,6 +590,8 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
     final choice = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
+        shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
         title: const Text('Terminar seguimiento de embarazo'),
         content: const Text(
           'Elige cómo actualizar Lúa. Cualquier opción detiene las tarjetas y avisos de embarazo; nada se borra de tu historial.',
@@ -595,7 +612,7 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
         ],
       ),
     );
-    if (choice == null) return;
+    if (choice == null || !context.mounted) return;
 
     final db = ref.read(appDatabaseProvider);
     final profile = await db.ensureDefaultProfile();
@@ -603,10 +620,11 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
 
     if (choice == 'loss') {
       if (!context.mounted) return;
-      // Paso 2: confirmación explícita; ninguna acción sensible por accidente.
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          scrollable: true,
+          shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
           title: const Text('Archivar este episodio'),
           content: const Text(
             'Se archivará de forma privada en tu historial, tu modo volverá a tu ciclo '
@@ -642,6 +660,8 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
+            scrollable: true,
+            shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
             title: const Text('Estamos contigo'),
             content: const Text(
               'Hemos archivado este episodio en tu historial privado y desactivado todas las tarjetas y recordatorios de embarazo. '
@@ -657,10 +677,19 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
           ),
         );
       }
-      // Navegación de apoyo (UI-066): tras una pérdida no se permanece en
-      // "Durante" ni se muestra contenido semanal festivo.
       if (mounted) _tabController.animateTo(0);
     } else if (choice == 'postpartum') {
+      if (!context.mounted) return;
+      final confirmed = await showLuaConfirmDialog(
+        context: context,
+        title: 'Cambiar a modo posparto',
+        message:
+            'Se cerrará el seguimiento semanal de embarazo con fecha de hoy y Lúa activará la guía de recuperación posparto.',
+        confirmLabel: 'Confirmar posparto',
+        icon: Icons.child_friendly_rounded,
+      );
+      if (!confirmed) return;
+
       await (db.update(db.seguimientoEmbarazo)
             ..where((t) => t.idEmbarazo.equals(active.idEmbarazo)))
           .write(
@@ -679,16 +708,31 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
 
 /// Diagrama vectorial limpio que ilustra el grosor endometrial y el folículo según la fase.
 class _CycleAnatomyDiagramPainter extends CustomPainter {
-  _CycleAnatomyDiagramPainter({required this.stageIndex});
+  _CycleAnatomyDiagramPainter({
+    required this.stageIndex,
+    required this.isDark,
+  });
+
   final int stageIndex;
+  final bool isDark;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final bright = isDark ? Brightness.dark : Brightness.light;
+    final menstrual = LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual);
+    final calm = LuaTokens.phaseOf(bright, LuaVisualPhase.calmFollicular);
+    final ovulation = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
+    final fertile = LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
+    final preg = LuaTokens.phaseOf(bright, LuaVisualPhase.pregnancyPostpartum);
+
     final bgRect = RRect.fromRectAndRadius(
       Rect.fromLTWH(0, 0, size.width, size.height),
       const Radius.circular(16),
     );
-    canvas.drawRRect(bgRect, Paint()..color = const Color(0xFFFFF5F3));
+    canvas.drawRRect(
+      bgRect,
+      Paint()..color = isDark ? const Color(0xFF2E293B) : const Color(0xFFFFF5F3),
+    );
 
     // Grosor endometrial progresivo según etapa
     final liningHeight = switch (stageIndex) {
@@ -699,8 +743,8 @@ class _CycleAnatomyDiagramPainter extends CustomPainter {
     };
     final liningPaint = Paint()
       ..color = stageIndex == 0
-          ? LuaColors.menstrual.decorative
-          : LuaColors.menstrual.decorative.withValues(alpha: 0.45);
+          ? menstrual.decorative
+          : menstrual.decorative.withValues(alpha: 0.45);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(16, size.height - liningHeight - 10, size.width - 32, liningHeight),
@@ -713,10 +757,10 @@ class _CycleAnatomyDiagramPainter extends CustomPainter {
     final cx = size.width * (0.2 + stageIndex * 0.2);
     const cy = 44.0;
     final follicleColor = switch (stageIndex) {
-      0 => LuaColors.menstrual.accessibleText,
-      1 => LuaColors.calmFollicular.decorative,
-      2 => LuaColors.ovulation.decorative,
-      _ => LuaColors.pregnancyPostpartum.decorative,
+      0 => menstrual.accessibleText,
+      1 => calm.decorative,
+      2 => ovulation.decorative,
+      _ => preg.decorative,
     };
     final radius = switch (stageIndex) {
       0 => 12.0,
@@ -732,12 +776,12 @@ class _CycleAnatomyDiagramPainter extends CustomPainter {
       canvas.drawCircle(
         Offset(cx + 34, cy - 8),
         7,
-        Paint()..color = LuaColors.fertile.decorative,
+        Paint()..color = fertile.decorative,
       );
     }
   }
 
   @override
   bool shouldRepaint(covariant _CycleAnatomyDiagramPainter oldDelegate) =>
-      oldDelegate.stageIndex != stageIndex;
+      oldDelegate.stageIndex != stageIndex || oldDelegate.isDark != isDark;
 }

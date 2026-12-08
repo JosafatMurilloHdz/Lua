@@ -18,6 +18,9 @@ import '../../core/security/reminder_alarm_service.dart';
 import '../../core/security/screen_security_service.dart';
 import '../../core/theme/lua_theme.dart';
 import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_alert_card.dart';
+import '../../core/ui/lua_button.dart';
+import '../../core/ui/lua_progress_dialog.dart';
 import '../../core/ui/lua_section_header.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 import '../cloud_sync/backup_payload_service.dart';
@@ -102,6 +105,7 @@ class ProfileScreen extends ConsumerWidget {
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<UserGoalMode>(
+                    isExpanded: true,
                     value: currentGoal,
                     decoration: const InputDecoration(
                       labelText: 'Objetivo / modo clínico',
@@ -126,6 +130,7 @@ class ProfileScreen extends ConsumerWidget {
 
           const SizedBox(height: 24),
           const LuaSectionHeader(title: 'Apariencia y accesibilidad'),
+          const SizedBox(height: 8),
 
           // Apariencia y accesibilidad
           Card(
@@ -368,8 +373,8 @@ class ProfileScreen extends ConsumerWidget {
                           ? Icons.cloud_done_outlined
                           : Icons.cloud_off_outlined,
                       color: driveState?.ultimoRespaldoExitoso != null
-                          ? LuaColors.fertile.accessibleText
-                          : LuaColors.inkSecondary,
+                          ? LuaTokens.semanticSuccessOf(theme.brightness).on
+                          : LuaTokens.inkSecondaryOf(theme.brightness),
                     ),
                     title: Text(
                       driveState?.ultimoRespaldoExitoso != null
@@ -439,41 +444,24 @@ class ProfileScreen extends ConsumerWidget {
           const SizedBox(height: 24),
           const LuaSectionHeader(title: 'Aviso médico'),
           const SizedBox(height: 8),
-          // Aviso médico permanente
-          Card(
-            color: LuaColors.menstrual.background,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Aviso médico y límites de uso',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: LuaColors.menstrual.accessibleText,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Lúa es una herramienta personal de autoconocimiento, registro y orientación educativa. No constituye un método anticonceptivo certificado ni emite diagnósticos médicos. Ante dolor persistente o dudas reproductivas, acude a valoración ginecológica.',
-                    style: theme.textTheme.bodyMedium?.copyWith(color: LuaColors.inkPrimary),
-                  ),
-                ],
-              ),
-            ),
+          // Aviso médico permanente (WCAG AA en claro y oscuro)
+          const LuaAlertCard(
+            level: LuaAlertLevel.priorityCare,
+            title: 'Aviso médico y límites de uso',
+            body:
+                'Lúa es una herramienta personal de autoconocimiento, registro y orientación educativa. '
+                'No constituye un método anticonceptivo certificado ni emite diagnósticos médicos. '
+                'Ante dolor persistente o dudas reproductivas, acude a valoración ginecológica.',
           ),
 
           const SizedBox(height: 18),
 
           // Borrado total con doble confirmación
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: theme.colorScheme.error,
-              side: BorderSide(color: theme.colorScheme.error),
-            ),
+          LuaButton.destructive(
+            expanded: true,
             onPressed: () => _doubleConfirmedWipe(context, ref),
-            icon: const Icon(Icons.delete_forever_rounded),
-            label: const Text('Borrar todos mis datos locales'),
+            icon: Icons.delete_forever_rounded,
+            label: 'Borrar todos mis datos locales',
           ),
         ],
       ),
@@ -954,7 +942,24 @@ class ProfileScreen extends ConsumerWidget {
                     onChanged: (v) => setState(() => method = v ?? 'minipildora'),
                   ),
                 ] else if (next == UserGoalMode.hormonalLargaDuracion) ...[
-                  const Text('Implante subdérmico (progestina de larga duración).'),
+                  DropdownButtonFormField<String>(
+                    value: const ['implante', 'diu_hormonal'].contains(method)
+                        ? method
+                        : 'implante',
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Dispositivo específico'),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'implante',
+                        child: Text('Implante subdérmico (3 años)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'diu_hormonal',
+                        child: Text('DIU hormonal (3 a 5 años)'),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() => method = v ?? 'implante'),
+                  ),
                 ] else if (next == UserGoalMode.diuCobre) ...[
                   const Text('DIU de cobre (no hormonal; conserva tu ciclo natural).'),
                 ],
@@ -1060,6 +1065,7 @@ class ProfileScreen extends ConsumerWidget {
         'inyeccion_mensual' => 'inyección mensual',
         'inyeccion_trimestral' => 'inyección trimestral',
         'implante' => 'implante subdérmico',
+        'diu_hormonal' => 'DIU hormonal',
         'diu_cobre' => 'DIU de cobre',
         _ => code,
       };
@@ -1363,10 +1369,9 @@ class ProfileScreen extends ConsumerWidget {
     final replaceConfirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        // Sin const: el color accede a una propiedad estática (no constante).
         icon: Icon(
           Icons.sync_problem_rounded,
-          color: LuaColors.pregnancyPostpartum.accessibleText,
+          color: LuaTokens.semanticWarningOf(Theme.of(ctx).brightness).on,
         ),
         title: const Text('Reemplazar tu historial local'),
         content: const Text(
@@ -1431,15 +1436,12 @@ class ProfileScreen extends ConsumerWidget {
           SnackBar(content: Text(e.message)),
         );
       }
-    } catch (e) {
+    } catch (_) {
       if (context.mounted) {
-        final msg = e.toString().replaceFirst('Exception: ', '');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
+          const SnackBar(
             content: Text(
-              msg.isNotEmpty
-                  ? msg
-                  : 'No se pudo restaurar desde Google Drive. Verifica tu conexión y contraseña.',
+              'No se pudo restaurar desde Google Drive. Verifica tu conexión y tu contraseña o código de recuperación.',
             ),
           ),
         );
@@ -1648,10 +1650,9 @@ class ProfileScreen extends ConsumerWidget {
     final replaceConfirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        // Sin const: el color accede a una propiedad estática (no constante).
         icon: Icon(
           Icons.sync_problem_rounded,
-          color: LuaColors.pregnancyPostpartum.accessibleText,
+          color: LuaTokens.semanticWarningOf(Theme.of(ctx).brightness).on,
         ),
         title: const Text('Reemplazar tu historial local'),
         content: const Text(
@@ -1736,7 +1737,11 @@ class ProfileScreen extends ConsumerWidget {
       biometricLockService: ref.read(biometricLockServiceProvider),
     );
     try {
-      final info = await updater.checkForUpdate(force: true);
+      final info = await showLuaProgressDialog<ReleaseUpdateInfo?>(
+        context: context,
+        message: 'Buscando actualizaciones…',
+        task: () => updater.checkForUpdate(force: true),
+      );
       if (!context.mounted) return;
       if (info == null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1764,14 +1769,11 @@ class ProfileScreen extends ConsumerWidget {
           ),
         );
       }
-    } catch (e) {
+    } catch (_) {
       if (context.mounted) {
-        final msg = e.toString().replaceFirst('Exception: ', '');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              msg.isNotEmpty ? msg : 'No se pudo comprobar la versión. Intenta de nuevo.',
-            ),
+          const SnackBar(
+            content: Text('No se pudo comprobar la versión. Intenta de nuevo más tarde.'),
           ),
         );
       }
@@ -1782,6 +1784,8 @@ class ProfileScreen extends ConsumerWidget {
     final step1 = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
+        shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
         title: const Text('¿Borrar todos tus datos locales?'),
         content: const Text(
           'Esta acción eliminará todos tus periodos, síntomas, intimidad y ajustes guardados en este teléfono.',
@@ -1802,20 +1806,20 @@ class ProfileScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
+          scrollable: true,
+          shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
           title: const Text('Confirmación final'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
-                const SizedBox(height: 10),
-                IncognitoTextField(
-                  controller: confirmCtrl,
-                  decoration: const InputDecoration(hintText: 'BORRAR'),
-                  onChanged: (_) => setDialog(() {}),
-                ),
-              ],
-            ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
+              const SizedBox(height: 10),
+              IncognitoTextField(
+                controller: confirmCtrl,
+                decoration: const InputDecoration(hintText: 'BORRAR'),
+                onChanged: (_) => setDialog(() {}),
+              ),
+            ],
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
@@ -1832,26 +1836,32 @@ class ProfileScreen extends ConsumerWidget {
       ),
     );
     _disposeControllerLater(confirmCtrl);
-    if (step2 != true) return;
+    if (step2 != true || !context.mounted) return;
 
-    final db = ref.read(appDatabaseProvider);
-    final keyManager = ref.read(localKeyManagerProvider);
-    await GoogleDriveBackupService(
-      db: db,
-      keyManager: keyManager,
-    ).disconnectGoogleAccount();
-    await GoogleDriveBackupService.cancelBackgroundSchedule();
-    await db.wipeAllUserData();
-    await keyManager.clearCloudAndBackupKeys();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('lua_preconception_checklist_v1');
-      await prefs.remove('lua_ota_last_check_ms');
-    } catch (_) {}
-    await GynecologicalPdfService.cleanupResidualPdfs();
-    await ReminderAlarmService().syncFromDatabase(db);
-    await AndroidWidgetService.resetToDiscreet();
-    await ScreenSecurityService.setFlagSecure(true);
+    await showLuaProgressDialog<void>(
+      context: context,
+      message: 'Eliminando tus datos locales…',
+      task: () async {
+        final db = ref.read(appDatabaseProvider);
+        final keyManager = ref.read(localKeyManagerProvider);
+        await GoogleDriveBackupService(
+          db: db,
+          keyManager: keyManager,
+        ).disconnectGoogleAccount();
+        await GoogleDriveBackupService.cancelBackgroundSchedule();
+        await db.wipeAllUserData();
+        await keyManager.clearCloudAndBackupKeys();
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.remove('lua_preconception_checklist_v1');
+          await prefs.remove('lua_ota_last_check_ms');
+        } catch (_) {}
+        await GynecologicalPdfService.cleanupResidualPdfs();
+        await ReminderAlarmService().syncFromDatabase(db);
+        await AndroidWidgetService.resetToDiscreet();
+        await ScreenSecurityService.setFlagSecure(true);
+      },
+    );
     if (context.mounted) {
       context.go('/onboarding');
     }

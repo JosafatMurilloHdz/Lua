@@ -66,15 +66,22 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   }
 
   /// Desplaza el scroll hasta el mes que contiene [dateIso]: sin animación en
-  /// el posicionamiento inicial y con transición suave para la acción "Hoy".
+  /// el posicionamiento inicial o cuando está activo el movimiento reducido.
   void _scrollToMonthOf(String dateIso, {bool animated = false}) {
     final monthStart = DateTime.parse('${dateIso}T00:00:00');
     final monthContext = _keyForMonth(monthStart).currentContext;
     if (monthContext == null) return;
+    final reducedMotion = mounted &&
+        LuaMotion.reducedMotionOf(
+          context,
+          ref.read(userProfileProvider).valueOrNull?.animacionesReducidas ?? false,
+        );
     Scrollable.ensureVisible(
       monthContext,
       alignment: 0.0,
-      duration: animated ? const Duration(milliseconds: 350) : Duration.zero,
+      duration: (animated && !reducedMotion)
+          ? const Duration(milliseconds: 350)
+          : Duration.zero,
       curve: Curves.easeOutCubic,
     );
   }
@@ -85,10 +92,28 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     final engine = ref.watch(cycleEngineProvider);
     final input = ref.watch(cycleEngineInputProvider);
     final summary = ref.watch(cycleAnalysisProvider);
-    final dailyLogs = ref.watch(dailyLogsProvider).valueOrNull ?? const [];
     final intimacyEvents = ref.watch(intimacyEventsProvider).valueOrNull ?? const [];
     final fluids = ref.watch(fluidsProvider).valueOrNull ?? const [];
     final symptoms = ref.watch(symptomsProvider).valueOrNull ?? const [];
+
+    // Pre-indexación O(n) por fecha para evitar escaneos repetidos en ~310 celdas.
+    final intimacyDates = <String>{};
+    final protectedDates = <String>{};
+    for (final e in intimacyEvents) {
+      intimacyDates.add(e.fecha);
+      if (e.tipoProteccion == 'barrera' || e.tipoProteccion == 'heredada_perfil') {
+        protectedDates.add(e.fecha);
+      }
+    }
+    final fertileFluidDates = <String>{
+      for (final f in fluids)
+        if (f.categoriaFluido == 'clara_huevo' || f.categoriaFluido == 'acuoso')
+          f.fecha,
+    };
+    final anomalyDates = <String>{
+      for (final s in symptoms)
+        if (s.categoria == 'anomalia') s.fecha,
+    };
 
     // Sigue a "Hoy" si cambia la fecha del sistema (medianoche/reanudación),
     // pero solo cuando la usuaria tenía hoy seleccionado: si está explorando
@@ -271,10 +296,10 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                             if (useModalDetail) _showSelectedDaySheet();
                           },
                           evaluateDate: evalFast,
-                          dailyLogs: dailyLogs,
-                          intimacyEvents: intimacyEvents,
-                          fluids: fluids,
-                          symptoms: symptoms,
+                          intimacyDates: intimacyDates,
+                          protectedDates: protectedDates,
+                          fertileFluidDates: fertileFluidDates,
+                          anomalyDates: anomalyDates,
                         ),
                     ],
                   ),
@@ -327,10 +352,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius:
-            BorderRadius.vertical(top: Radius.circular(LuaRadius.sheet)),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: LuaRadius.sheetTop),
       isScrollControlled: true,
       builder: (_) => _DayDetailSheet(dateIso: _selectedDateIso),
     );
@@ -350,6 +372,8 @@ Future<void> _editPeriodDates(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDialog) => AlertDialog(
+        scrollable: true,
+        shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
         title: const Text('Editar fechas de periodo'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -362,20 +386,22 @@ Future<void> _editPeriodDates(
             const SizedBox(height: 12),
             OutlinedButton.icon(
               onPressed: () async {
+                final now = DateTime.now();
+                final firstDate = DateTime(2000);
+                var initial = LocalDateUtil.parseUtc(newStartIso);
+                if (initial.isAfter(now)) initial = now;
+                if (initial.isBefore(firstDate)) initial = firstDate;
                 final picked = await showDatePicker(
                   context: ctx,
-                  initialDate: LocalDateUtil.parseUtc(newStartIso),
-                  firstDate: DateTime(2000),
-                  lastDate: DateTime.now(),
+                  initialDate: initial,
+                  firstDate: firstDate,
+                  lastDate: now,
                   locale: const Locale('es'),
                   helpText: 'Fecha de inicio',
                 );
                 if (picked != null) {
                   setDialog(() {
                     newStartIso = LocalDateUtil.toIso(picked);
-                    // Si el nuevo inicio queda después del fin actual, el fin
-                    // se reabre: evita abrir el picker de fin con
-                    // initialDate < firstDate (AssertionError reportado).
                     if (newEndIso != null &&
                         LocalDateUtil.compare(newEndIso!, newStartIso) < 0) {
                       newEndIso = null;
@@ -389,13 +415,19 @@ Future<void> _editPeriodDates(
             const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: () async {
+                final now = DateTime.now();
+                final startDt = LocalDateUtil.parseUtc(newStartIso);
+                final safeFirst = startDt.isAfter(now) ? now : startDt;
+                var initial = newEndIso == null
+                    ? now
+                    : LocalDateUtil.parseUtc(newEndIso!);
+                if (initial.isBefore(safeFirst)) initial = safeFirst;
+                if (initial.isAfter(now)) initial = now;
                 final picked = await showDatePicker(
                   context: ctx,
-                  initialDate: newEndIso == null
-                      ? DateTime.now()
-                      : LocalDateUtil.parseUtc(newEndIso!),
-                  firstDate: LocalDateUtil.parseUtc(newStartIso),
-                  lastDate: DateTime.now(),
+                  initialDate: initial,
+                  firstDate: safeFirst,
+                  lastDate: now,
                   locale: const Locale('es'),
                   helpText: 'Fecha de fin',
                 );
@@ -477,8 +509,6 @@ class _DayDetailSheet extends ConsumerWidget {
     final canConfirmPeriod = !isFutureSelected &&
         input.goalMode != UserGoalMode.embarazo &&
         input.goalMode != UserGoalMode.posparto;
-    // Solo fechas no futuras con estado confirmado (mismo criterio que la
-    // pantalla principal).
     final covering = periodRows
         .where((p) =>
             !isFutureSelected &&
@@ -489,42 +519,40 @@ class _DayDetailSheet extends ConsumerWidget {
         .toList();
     final coveredPeriod = covering.isNotEmpty ? covering.last : null;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      child: _SelectedDayDetailCard(
-        dateIso: dateIso,
-        status: status,
-        confidence: summary.confidence,
-        canConfirmPeriod: canConfirmPeriod,
-        canOpenDailyLogger: !isFutureSelected,
-        confirmedPeriodStartIso: coveredPeriod?.fechaInicio,
-        confirmedPeriodEndIso: coveredPeriod?.fechaFin,
-        onEditPeriodDates: coveredPeriod == null
-            ? null
-            : () => _editPeriodDates(context, ref, coveredPeriod),
-        onOpenDailyLogger: () {
-          showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            builder: (_) => DailyLoggerSheet(initialDateIso: dateIso),
-          );
-        },
-        onConfirmPeriodStart: () async {
-          await ref
-              .read(periodDomainServiceProvider)
-              .startPeriod(startDateIso: dateIso);
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(dateIso)}.',
-                ),
+    return _SelectedDayDetailCard(
+      dateIso: dateIso,
+      status: status,
+      confidence: summary.confidence,
+      canConfirmPeriod: canConfirmPeriod,
+      canOpenDailyLogger: !isFutureSelected,
+      inSheet: true,
+      confirmedPeriodStartIso: coveredPeriod?.fechaInicio,
+      confirmedPeriodEndIso: coveredPeriod?.fechaFin,
+      onEditPeriodDates: coveredPeriod == null
+          ? null
+          : () => _editPeriodDates(context, ref, coveredPeriod),
+      onOpenDailyLogger: () {
+        showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (_) => DailyLoggerSheet(initialDateIso: dateIso),
+        );
+      },
+      onConfirmPeriodStart: () async {
+        await ref
+            .read(periodDomainServiceProvider)
+            .startPeriod(startDateIso: dateIso);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(dateIso)}.',
               ),
-            );
-          }
-        },
-      ),
+            ),
+          );
+        }
+      },
     );
   }
 }
@@ -559,7 +587,18 @@ class _AnnualCalendarGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final bright = theme.brightness;
+    final menstrualPal = LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual);
+    final fertilePal = LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
+    final ovuPal = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
+    final onMenstrualFill = menstrualPal.accessibleText.computeLuminance() > 0.45
+        ? LuaColors.inkPrimary
+        : Colors.white;
+    final onOvuFill = ovuPal.accessibleText.computeLuminance() > 0.45
+        ? LuaColors.inkPrimary
+        : Colors.white;
     final todayIso = LocalDateUtil.todayIso();
+
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
       itemCount: 12,
@@ -597,31 +636,26 @@ class _AnnualCalendarGrid extends StatelessWidget {
                         final day = dIdx + 1;
                         final iso = LocalDateUtil.toIso(DateTime(year, month, day));
                         final st = evaluateDate(iso);
-                        // Resalta hoy en la vista anual (PLAN.md §5.5).
                         final isTodayCell = iso == todayIso;
-                        // Contraste WCAG AA (UI-040): el texto blanco solo se
-                        // usa sobre rellenos accesibles (>= 4.5:1); los rellenos
-                        // decorativos se reservan a fondos claros con texto
-                        // accesible, igual que la celda mensual.
                         Color? dotColor;
                         Color dayTextColor = theme.colorScheme.onSurface;
                         BoxBorder? dotBorder;
                         if (st.kind == CycleDayKind.confirmedPeriod) {
-                          dotColor = LuaColors.menstrual.accessibleText;
-                          dayTextColor = Colors.white;
+                          dotColor = menstrualPal.accessibleText;
+                          dayTextColor = onMenstrualFill;
                         } else if (st.kind == CycleDayKind.estimatedPeriod) {
-                          dotColor = LuaColors.menstrual.background;
+                          dotColor = menstrualPal.background;
                           dotBorder = Border.all(
-                            color: LuaColors.menstrual.decorative,
+                            color: menstrualPal.decorative,
                             width: 1,
                           );
-                          dayTextColor = LuaColors.menstrual.accessibleText;
+                          dayTextColor = menstrualPal.accessibleText;
                         } else if (st.kind == CycleDayKind.estimatedOvulation) {
-                          dotColor = LuaColors.ovulation.accessibleText;
-                          dayTextColor = Colors.white;
+                          dotColor = ovuPal.accessibleText;
+                          dayTextColor = onOvuFill;
                         } else if (st.kind == CycleDayKind.fertileWindow) {
-                          dotColor = LuaColors.fertile.surfaceTint;
-                          dayTextColor = LuaColors.fertile.accessibleText;
+                          dotColor = fertilePal.surfaceTint;
+                          dayTextColor = fertilePal.accessibleText;
                         }
                         return Container(
                           alignment: Alignment.center,
@@ -661,6 +695,12 @@ class _AnnualCalendarGrid extends StatelessWidget {
 class _LegendStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
+    final bright = Theme.of(context).brightness;
+    final menstrual = LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual);
+    final fertile = LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
+    final ovulation = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
+    final warning = LuaTokens.phaseOf(bright, LuaVisualPhase.pregnancyPostpartum);
+
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -668,50 +708,49 @@ class _LegendStrip extends StatelessWidget {
         children: [
           _LegendChip(
             icon: Icons.water_drop_rounded,
-            color: LuaColors.menstrual.decorative,
+            color: menstrual.decorative,
             label: 'Confirmado',
           ),
           const SizedBox(width: 8),
           _LegendChip(
             icon: Icons.water_drop_outlined,
-            color: LuaColors.menstrual.accessibleText,
+            color: menstrual.accessibleText,
             label: 'Estimado (3m)',
           ),
           const SizedBox(width: 8),
           _LegendChip(
             icon: Icons.auto_awesome_rounded,
-            color: LuaColors.fertile.accessibleText,
+            color: fertile.accessibleText,
             label: 'Fértil',
           ),
           const SizedBox(width: 8),
           _LegendChip(
             icon: Icons.adjust_rounded,
-            color: LuaColors.ovulation.accessibleText,
+            color: ovulation.accessibleText,
             label: 'Ovulación',
           ),
           const SizedBox(width: 8),
-          // Leyenda completa (UI-045): retraso, intimidad, flujo y anomalía.
           _LegendChip(
             icon: Icons.schedule_rounded,
-            color: LuaColors.pregnancyPostpartum.accessibleText,
+            color: warning.accessibleText,
             label: 'Retraso',
           ),
           const SizedBox(width: 8),
           _LegendChip(
             icon: Icons.favorite_rounded,
-            color: LuaColors.menstrual.accessibleText,
+            color: menstrual.accessibleText,
             label: 'Intimidad',
           ),
           const SizedBox(width: 8),
           _LegendChip(
             icon: Icons.star_rounded,
-            color: LuaColors.fertile.accessibleText,
+            color: fertile.accessibleText,
             label: 'Flujo fértil',
           ),
           const SizedBox(width: 8),
           _LegendChip(
             icon: Icons.circle,
-            color: LuaColors.pregnancyPostpartum.accessibleText,
+            color: warning.accessibleText,
             label: 'Anomalía',
           ),
         ],
@@ -759,20 +798,20 @@ class _MonthBlock extends StatelessWidget {
     required this.selectedDateIso,
     required this.onSelectDate,
     required this.evaluateDate,
-    required this.dailyLogs,
-    required this.intimacyEvents,
-    required this.fluids,
-    required this.symptoms,
+    required this.intimacyDates,
+    required this.protectedDates,
+    required this.fertileFluidDates,
+    required this.anomalyDates,
   });
 
   final DateTime monthStart;
   final String selectedDateIso;
   final ValueChanged<String> onSelectDate;
   final DayCycleStatus Function(String iso) evaluateDate;
-  final List<dynamic> dailyLogs;
-  final List<dynamic> intimacyEvents;
-  final List<dynamic> fluids;
-  final List<dynamic> symptoms;
+  final Set<String> intimacyDates;
+  final Set<String> protectedDates;
+  final Set<String> fertileFluidDates;
+  final Set<String> anomalyDates;
 
   static const _monthNames = [
     'Enero',
@@ -841,33 +880,16 @@ class _MonthBlock extends StatelessWidget {
                 final isSelected = iso == selectedDateIso;
                 final isToday = iso == todayIso;
 
-                final hasIntimacy = intimacyEvents.any((e) => e.fecha == iso);
-                // Protección heredada del perfil también cuenta como protegida
-                // (UI-042): se muestra con escudo, no como no protegida.
-                final hasProtected = intimacyEvents.any(
-                  (e) =>
-                      e.fecha == iso &&
-                      (e.tipoProteccion == 'barrera' ||
-                          e.tipoProteccion == 'heredada_perfil'),
-                );
-                final hasFertileFluid = fluids.any(
-                  (f) =>
-                      f.fecha == iso &&
-                      (f.categoriaFluido == 'clara_huevo' || f.categoriaFluido == 'acuoso'),
-                );
-                final hasAnomaly =
-                    symptoms.any((s) => s.fecha == iso && s.categoria == 'anomalia');
-
                 return _CalendarDayCell(
                   dayNumber: dayNum,
                   monthLabel: '${_monthNames[monthStart.month - 1]} ${monthStart.year}',
                   status: status,
                   isSelected: isSelected,
                   isToday: isToday,
-                  hasIntimacy: hasIntimacy,
-                  hasProtectedIntimacy: hasProtected,
-                  hasFertileFluid: hasFertileFluid,
-                  hasAnomaly: hasAnomaly,
+                  hasIntimacy: intimacyDates.contains(iso),
+                  hasProtectedIntimacy: protectedDates.contains(iso),
+                  hasFertileFluid: fertileFluidDates.contains(iso),
+                  hasAnomaly: anomalyDates.contains(iso),
                   onTap: () => onSelectDate(iso),
                 );
               },
@@ -936,123 +958,133 @@ class _CalendarDayCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bright = theme.brightness;
+    final menstrual = LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual);
+    final fertile = LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
+    final ovulation = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
+    final warning = LuaTokens.phaseOf(bright, LuaVisualPhase.pregnancyPostpartum);
+    final onConfirmedPeriod = menstrual.accessibleText.computeLuminance() > 0.45
+        ? LuaColors.inkPrimary
+        : Colors.white;
+
     Color? fill;
     Border? border;
-    Color textColor = Theme.of(context).colorScheme.onSurface;
+    Color textColor = theme.colorScheme.onSurface;
     IconData? topShape;
 
     switch (status.kind) {
       case CycleDayKind.confirmedPeriod:
-        fill = LuaColors.menstrual.accessibleText;
-        textColor = Colors.white;
+        fill = menstrual.accessibleText;
+        textColor = onConfirmedPeriod;
         topShape = Icons.water_drop_rounded;
         break;
       case CycleDayKind.estimatedPeriod:
-        final alpha = status.projectionMonthOffset >= 2 ? 0.5 : 0.85;
-        fill = LuaColors.menstrual.background.withValues(alpha: alpha);
+        final alpha = status.projectionMonthOffset >= 2 ? 0.55 : 0.88;
+        fill = menstrual.background.withValues(alpha: alpha);
         border = Border.all(
-          color: LuaColors.menstrual.decorative.withValues(alpha: alpha),
+          color: menstrual.decorative.withValues(alpha: alpha),
           width: 1.5,
         );
-        textColor = LuaColors.menstrual.accessibleText;
+        textColor = menstrual.accessibleText;
         topShape = Icons.water_drop_outlined;
         break;
       case CycleDayKind.fertileWindow:
-        fill = LuaColors.fertile.surfaceTint;
-        textColor = LuaColors.fertile.accessibleText;
+        fill = fertile.surfaceTint;
+        textColor = fertile.accessibleText;
         topShape = Icons.auto_awesome_rounded;
         break;
       case CycleDayKind.estimatedOvulation:
-        fill = LuaColors.ovulation.surfaceTint;
-        border = Border.all(color: LuaColors.ovulation.accessibleText, width: 2);
-        textColor = LuaColors.ovulation.accessibleText;
+        fill = ovulation.surfaceTint;
+        border = Border.all(color: ovulation.accessibleText, width: 2);
+        textColor = ovulation.accessibleText;
         topShape = Icons.adjust_rounded;
         break;
       case CycleDayKind.delay:
-        fill = LuaColors.pregnancyPostpartum.surfaceTint;
-        border = Border.all(color: LuaColors.pregnancyPostpartum.accessibleText);
-        textColor = LuaColors.pregnancyPostpartum.accessibleText;
+        fill = warning.surfaceTint;
+        border = Border.all(color: warning.accessibleText);
+        textColor = warning.accessibleText;
         break;
       default:
         break;
     }
 
     if (isSelected) {
-      border = Border.all(color: Theme.of(context).colorScheme.primary, width: 2.2);
+      border = Border.all(color: theme.colorScheme.primary, width: 2.2);
     }
 
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: Semantics(
-        // UI-041: la celda se anuncia con fecha completa, estado, hoy,
-        // selección y registros; el número del día queda oculto como texto.
         label: _semanticLabel,
         selected: isSelected,
         excludeSemantics: true,
         child: Container(
-        decoration: BoxDecoration(
-          color: fill,
-          borderRadius: BorderRadius.circular(12),
-          border: border ??
-              (isToday
-                  ? Border.all(color: Theme.of(context).colorScheme.onSurface, width: 1.2)
-                  : null),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Text(
-              '$dayNumber',
-              style: TextStyle(
-                fontWeight: isToday || isSelected ? FontWeight.w700 : FontWeight.w500,
-                fontSize: 13,
-                color: textColor,
-              ),
-            ),
-            if (topShape != null)
-              Positioned(
-                top: 2,
-                right: 2,
-                child: Icon(
-                  topShape,
-                  size: 9,
-                  color: status.kind == CycleDayKind.confirmedPeriod
-                      ? Colors.white.withValues(alpha: 0.9)
-                      : textColor,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(12),
+            border: border ??
+                (isToday
+                    ? Border.all(color: theme.colorScheme.onSurface, width: 1.2)
+                    : null),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Text(
+                '$dayNumber',
+                style: TextStyle(
+                  fontWeight: isToday || isSelected ? FontWeight.w700 : FontWeight.w500,
+                  fontSize: 13,
+                  color: textColor,
                 ),
               ),
-            if (hasIntimacy || hasFertileFluid || hasAnomaly)
-              Positioned(
-                bottom: 2,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (hasIntimacy)
-                      Icon(
-                        hasProtectedIntimacy ? Icons.shield_rounded : Icons.favorite_rounded,
-                        size: 9,
-                        color: status.kind == CycleDayKind.confirmedPeriod
-                            ? Colors.white
-                            : LuaColors.menstrual.accessibleText,
-                      ),
-                    if (hasFertileFluid)
-                      Icon(
-                        Icons.star_rounded,
-                        size: 9,
-                        color: LuaColors.fertile.accessibleText,
-                      ),
-                    if (hasAnomaly)
-                      Icon(
-                        Icons.circle,
-                        size: 6,
-                        color: status.kind == CycleDayKind.confirmedPeriod
-                            ? Colors.white
-                            : LuaColors.pregnancyPostpartum.accessibleText,
-                      ),
-                  ],
+              if (topShape != null)
+                Positioned(
+                  top: 2,
+                  right: 2,
+                  child: Icon(
+                    topShape,
+                    size: 9,
+                    color: status.kind == CycleDayKind.confirmedPeriod
+                        ? onConfirmedPeriod.withValues(alpha: 0.9)
+                        : textColor,
+                  ),
                 ),
-              ),
+              if (hasIntimacy || hasFertileFluid || hasAnomaly)
+                Positioned(
+                  bottom: 2,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hasIntimacy)
+                        Icon(
+                          hasProtectedIntimacy ? Icons.shield_rounded : Icons.favorite_rounded,
+                          size: 9,
+                          color: status.kind == CycleDayKind.confirmedPeriod
+                              ? onConfirmedPeriod
+                              : menstrual.accessibleText,
+                        ),
+                      if (hasFertileFluid)
+                        Icon(
+                          Icons.star_rounded,
+                          size: 9,
+                          color: status.kind == CycleDayKind.confirmedPeriod
+                              ? onConfirmedPeriod
+                              : fertile.accessibleText,
+                        ),
+                      if (hasAnomaly)
+                        Icon(
+                          Icons.circle,
+                          size: 6,
+                          color: status.kind == CycleDayKind.confirmedPeriod
+                              ? onConfirmedPeriod
+                              : warning.accessibleText,
+                        ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
@@ -1070,6 +1102,7 @@ class _SelectedDayDetailCard extends StatelessWidget {
     required this.canOpenDailyLogger,
     required this.onOpenDailyLogger,
     required this.onConfirmPeriodStart,
+    this.inSheet = false,
     this.confirmedPeriodStartIso,
     this.confirmedPeriodEndIso,
     this.onEditPeriodDates,
@@ -1084,6 +1117,7 @@ class _SelectedDayDetailCard extends StatelessWidget {
   final bool canOpenDailyLogger;
   final VoidCallback onOpenDailyLogger;
   final VoidCallback onConfirmPeriodStart;
+  final bool inSheet;
 
   /// Inicio del periodo confirmado que cubre esta fecha (UI-044): muestra
   /// "Periodo confirmado" y ofrece editar fechas en vez de un nuevo inicio.
@@ -1094,98 +1128,121 @@ class _SelectedDayDetailCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final bright = theme.brightness;
+    final successColor = LuaTokens.semanticSuccessOf(bright).on;
+    final warningColor = LuaTokens.semanticWarningOf(bright).on;
     final isFuture = !canOpenDailyLogger;
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+      padding: inSheet
+          ? const EdgeInsets.fromLTRB(20, 12, 20, 20)
+          : const EdgeInsets.fromLTRB(16, 12, 16, 36),
       decoration: BoxDecoration(
         color: theme.colorScheme.surface,
-        border: Border(top: BorderSide(color: theme.colorScheme.outline)),
+        border: inSheet
+            ? null
+            : Border(top: BorderSide(color: theme.colorScheme.outline)),
       ),
       child: SafeArea(
         top: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              LocalDateUtil.formatShortEs(dateIso),
-              style: theme.textTheme.labelLarge,
-            ),
-            const SizedBox(height: 2),
-            Text(status.primaryTitle, style: theme.textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(status.subtitle, style: theme.textTheme.bodyMedium),
-            if (confirmedPeriodStartIso != null) ...[
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Icon(
-                    Icons.task_alt_rounded,
-                    size: 16,
-                    color: LuaColors.fertile.accessibleText,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      confirmedPeriodEndIso == null
-                          ? 'Periodo confirmado desde ${LocalDateUtil.formatShortEs(confirmedPeriodStartIso!)}'
-                          : 'Periodo confirmado del ${LocalDateUtil.formatShortEs(confirmedPeriodStartIso!)} '
-                              'al ${LocalDateUtil.formatShortEs(confirmedPeriodEndIso!)}',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: LuaColors.fertile.accessibleText,
-                        fontWeight: FontWeight.w600,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (inSheet) ...[
+                Center(
+                  child: ExcludeSemantics(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: LuaTokens.borderSubtleOf(bright),
+                        borderRadius: BorderRadius.circular(999),
                       ),
                     ),
                   ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text(
+                LocalDateUtil.formatShortEs(dateIso),
+                style: theme.textTheme.labelLarge,
+              ),
+              const SizedBox(height: 2),
+              Text(status.primaryTitle, style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(status.subtitle, style: theme.textTheme.bodyMedium),
+              if (confirmedPeriodStartIso != null) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.task_alt_rounded,
+                      size: 16,
+                      color: successColor,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        confirmedPeriodEndIso == null
+                            ? 'Periodo confirmado desde ${LocalDateUtil.formatShortEs(confirmedPeriodStartIso!)}'
+                            : 'Periodo confirmado del ${LocalDateUtil.formatShortEs(confirmedPeriodStartIso!)} '
+                                'al ${LocalDateUtil.formatShortEs(confirmedPeriodEndIso!)}',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: successColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ] else if (status.probabilityLabel !=
+                  PregnancyProbabilityLabel.oculta) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Fertilidad estimada: ${status.probabilityLabel.displayEs.toLowerCase()} · ${confidence.displayEs}',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: canOpenDailyLogger ? onOpenDailyLogger : null,
+                    icon: const Icon(Icons.edit_note_rounded, size: 18),
+                    label: const Text('Registrar día'),
+                  ),
+                  if (confirmedPeriodStartIso != null && onEditPeriodDates != null)
+                    FilledButton.tonalIcon(
+                      onPressed: onEditPeriodDates,
+                      icon: const Icon(Icons.edit_calendar_rounded, size: 18),
+                      label: const Text('Editar fechas de periodo'),
+                    )
+                  else if (canConfirmPeriod)
+                    FilledButton.tonalIcon(
+                      onPressed: onConfirmPeriodStart,
+                      icon: const Icon(Icons.water_drop_rounded, size: 18),
+                      label: const Text('Inicio de periodo'),
+                    ),
                 ],
               ),
-            ] else if (status.probabilityLabel !=
-                PregnancyProbabilityLabel.oculta) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Fertilidad estimada: ${status.probabilityLabel.displayEs.toLowerCase()} · ${confidence.displayEs}',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.primary,
+              if (isFuture)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'No se pueden registrar síntomas o intimidad en fechas futuras.',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: warningColor,
+                    ),
+                  ),
                 ),
-              ),
             ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  // Fechas futuras (UI-043): el registro queda deshabilitado con
-                  // explicación visible, nunca en silencio.
-                  onPressed: canOpenDailyLogger ? onOpenDailyLogger : null,
-                  icon: const Icon(Icons.edit_note_rounded, size: 18),
-                  label: const Text('Registrar día'),
-                ),
-                if (confirmedPeriodStartIso != null && onEditPeriodDates != null)
-                  FilledButton.tonalIcon(
-                    onPressed: onEditPeriodDates,
-                    icon: const Icon(Icons.edit_calendar_rounded, size: 18),
-                    label: const Text('Editar fechas de periodo'),
-                  )
-                else if (canConfirmPeriod)
-                  FilledButton.tonalIcon(
-                    onPressed: onConfirmPeriodStart,
-                    icon: const Icon(Icons.water_drop_rounded, size: 18),
-                    label: const Text('Inicio de periodo'),
-                  ),
-              ],
-            ),
-            if (isFuture)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  'No se pueden registrar síntomas o intimidad en fechas futuras.',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: LuaColors.pregnancyPostpartum.accessibleText,
-                  ),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );

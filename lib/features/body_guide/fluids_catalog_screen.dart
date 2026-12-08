@@ -72,10 +72,21 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
 
     String? todayLabel;
     if (todayFluidRow != null) {
-      final match = kFluidsCatalog
-          .where((i) => i.id == todayFluidRow!.colorObservado)
+      final byColor = kFluidsCatalog
+          .where((i) =>
+              todayFluidRow!.colorObservado.isNotEmpty &&
+              i.id == todayFluidRow.colorObservado)
           .toList();
-      todayLabel = match.isNotEmpty ? match.first.title : null;
+      if (byColor.isNotEmpty) {
+        todayLabel = byColor.first.title;
+      } else {
+        final byCategory = kFluidsCatalog
+            .where((i) => !i.isBleeding && i.dbCategory == todayFluidRow!.categoriaFluido)
+            .toList();
+        todayLabel = byCategory.isNotEmpty
+            ? byCategory.first.title
+            : todayFluidRow.categoriaFluido.replaceAll('_', ' ');
+      }
     }
 
     return Scaffold(
@@ -102,21 +113,35 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: LuaAlertCard(
                 level: LuaAlertLevel.informative,
-                title: todayLabel != null
-                    ? 'Hoy registraste: $todayLabel'
-                    : 'Hoy registraste sangrado',
-                body: todayLabel != null
-                    ? 'Si registras otro fluido para hoy, te pediremos confirmación para reemplazarlo.'
-                    : 'Si registras otro sangrado para hoy, te pediremos confirmación para reemplazarlo.',
+                title: todayLabel != null && hasBleedingToday
+                    ? 'Hoy registraste: $todayLabel y sangrado'
+                    : (todayLabel != null
+                        ? 'Hoy registraste: $todayLabel'
+                        : 'Hoy registraste sangrado'),
+                body: todayLabel != null && hasBleedingToday
+                    ? 'Puedes quitar solo el fluido o el sangrado si te equivocaste.'
+                    : (todayLabel != null
+                        ? 'Si registras otro fluido para hoy, te pediremos confirmación para reemplazarlo.'
+                        : 'Si registras otro sangrado para hoy, te pediremos confirmación para reemplazarlo.'),
                 actions: [
-                  LuaButton.text(
-                    label: 'Quitar registro de hoy',
-                    icon: Icons.undo_rounded,
-                    onPressed: () => _removeTodayRecord(
-                      fluidRow: todayFluidRow,
-                      bleedingRow: hasBleedingToday ? todayBleedingRow : null,
+                  if (todayFluidRow != null)
+                    LuaButton.text(
+                      label: hasBleedingToday ? 'Quitar fluido' : 'Quitar registro de hoy',
+                      icon: Icons.undo_rounded,
+                      onPressed: () => _removeTodayRecord(
+                        fluidRow: todayFluidRow,
+                        bleedingRow: null,
+                      ),
                     ),
-                  ),
+                  if (hasBleedingToday)
+                    LuaButton.text(
+                      label: todayFluidRow != null ? 'Quitar sangrado' : 'Quitar registro de hoy',
+                      icon: Icons.undo_rounded,
+                      onPressed: () => _removeTodayRecord(
+                        fluidRow: null,
+                        bleedingRow: todayBleedingRow,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -210,9 +235,8 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
           LuaTokens.semanticCriticalOf(bright).on,
       };
 
-  PhasePalette _phaseOf(Brightness bright) => bright == Brightness.dark
-      ? LuaTokens.darkPhaseFor(LuaVisualPhase.fertile)
-      : LuaColors.fertile;
+  PhasePalette _phaseOf(Brightness bright) =>
+      LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
 
   Widget _severityBadge(Brightness bright, FluidAlertSeverity s) {
     final (label, color) = switch (s) {
@@ -230,7 +254,7 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
       ),
       child: Text(
         label,
-        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: color),
       ),
     );
   }
@@ -246,6 +270,7 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: LuaRadius.sheetTop),
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
@@ -253,13 +278,15 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.onSurfaceVariant
-                        .withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(999),
+                child: ExcludeSemantics(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.onSurfaceVariant
+                          .withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                   ),
                 ),
               ),
@@ -339,7 +366,8 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
   }
 
   /// Registro con confirmación, fecha elegible y deshacer (UI-062). Un
-  /// periodo solo se inicia con la casilla explícita (PLAN.md §5.8).
+  /// periodo solo se inicia con la casilla explícita (PLAN.md §5.8),
+  /// desmarcada por defecto para evitar inicios accidentales.
   Future<void> _registerFlow(FluidCatalogItem item) async {
     final db = ref.read(appDatabaseProvider);
     final domain = ref.read(periodDomainServiceProvider);
@@ -351,7 +379,7 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
     final isPregnancyLike = goalMode == UserGoalMode.embarazo ||
         goalMode == UserGoalMode.posparto;
     final mayStartPeriod = item.isBleeding && !isSpotting && !isPregnancyLike;
-    var startPeriod = mayStartPeriod;
+    var startPeriod = false;
     var dateIso = ref.read(todayIsoProvider);
 
     // ¿Ya existe un registro en la fecha? (confirmación de reemplazo)
@@ -360,11 +388,13 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
     Future<void> loadExisting() async {
       if (item.isBleeding) {
         prevLog = await (db.select(db.registrosDiarios)
-              ..where((t) => t.fecha.equals(dateIso)))
+              ..where((t) => t.fecha.equals(dateIso))
+              ..limit(1))
             .getSingleOrNull();
       } else {
         prevFluid = await (db.select(db.fluidosRegistrados)
-              ..where((t) => t.fecha.equals(dateIso)))
+              ..where((t) => t.fecha.equals(dateIso))
+              ..limit(1))
             .getSingleOrNull();
       }
     }
@@ -376,6 +406,7 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
           title: Text('Registrar “${item.title}”'),
           content: SingleChildScrollView(
             child: Column(
@@ -408,9 +439,16 @@ class _FluidsCatalogScreenState extends ConsumerState<FluidsCatalogScreen> {
                     TextButton(
                       onPressed: () async {
                         final now = DateTime.now();
+                        DateTime initial;
+                        try {
+                          initial = LocalDateUtil.parseUtc(dateIso);
+                        } catch (_) {
+                          initial = now;
+                        }
+                        if (initial.isAfter(now)) initial = now;
                         final picked = await showDatePicker(
                           context: ctx,
-                          initialDate: now,
+                          initialDate: initial,
                           firstDate: now.subtract(const Duration(days: 365)),
                           lastDate: now,
                           locale: const Locale('es'),

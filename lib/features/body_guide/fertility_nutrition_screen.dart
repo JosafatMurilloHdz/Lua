@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_error_state.dart';
+import '../../core/ui/lua_loading_state.dart';
 import 'knowledge_base_repository.dart';
 
 /// Guías 100 % offline de Fertilidad (con checklist preconcepcional interactivo)
@@ -39,8 +42,13 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
     if (mounted && _loadError) setState(() => _loadError = false);
     try {
       final data = await KnowledgeBaseRepository.loadFertilityAndNutrition();
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getStringList(_prefKey) ?? const [];
+      var saved = const <String>[];
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        saved = prefs.getStringList(_prefKey) ?? const [];
+      } catch (_) {
+        // Si fallan las preferencias locales, la guía educativa sigue mostrándose.
+      }
       if (!mounted) return;
       setState(() {
         _data = data;
@@ -109,30 +117,12 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
         ),
       ),
       body: _loadError
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.error_outline_rounded, size: 48),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'No se pudo cargar la guía local de fertilidad y nutrición.',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _load,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('Reintentar'),
-                    ),
-                  ],
-                ),
-              ),
+          ? LuaErrorState(
+              message: 'No se pudo cargar la guía local de fertilidad y nutrición.',
+              onRetry: _load,
             )
           : _data == null
-              ? const Center(child: CircularProgressIndicator())
+              ? const LuaLoadingState(label: 'Cargando guía…')
               : TabBarView(
                   controller: _tabs,
                   children: [
@@ -144,6 +134,7 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
   }
 
   Widget _buildFertilityTab(ThemeData theme) {
+    final fertilePal = LuaTokens.phaseOf(theme.brightness, LuaVisualPhase.fertile);
     final f = Map<String, dynamic>.from(_data!['fertility_guide'] as Map);
     final checklist = (f['preconception_checklist'] as List<dynamic>)
         .map((e) => Map<String, dynamic>.from(e as Map))
@@ -153,7 +144,7 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
       children: [
         Card(
-          color: LuaColors.fertile.background,
+          color: fertilePal.background,
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
@@ -162,14 +153,14 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
                 Text(
                   f['timing_title'] as String,
                   style: theme.textTheme.titleMedium?.copyWith(
-                    color: LuaColors.fertile.accessibleText,
+                    color: fertilePal.accessibleText,
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   f['timing_body'] as String,
                   style: theme.textTheme.bodyLarge?.copyWith(
-                    color: LuaColors.inkPrimary,
+                    color: theme.colorScheme.onSurface,
                   ),
                 ),
               ],
