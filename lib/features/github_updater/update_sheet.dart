@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'github_updater_service.dart';
 
-/// Hoja amigable para anunciar, descargar (con progreso + SHA-256) e instalar actualizaciones OTA.
+/// Hoja amigable para anunciar, descargar (con progreso y verificación) e instalar actualizaciones.
 class UpdateSheet extends StatefulWidget {
   const UpdateSheet({
     super.key,
@@ -40,7 +40,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
         setState(() {
           _downloading = false;
           _statusMessage =
-              'Activa "Permitir actualizaciones desde Lúa" en los ajustes de Android y vuelve a pulsar Actualizar.';
+              'Para instalar la actualización, activa "Permitir desde esta fuente" para Lúa en los ajustes de Android y vuelve a pulsar Actualizar.';
         });
         await widget.updaterService.openUnknownSourcesSettings();
         return;
@@ -60,10 +60,17 @@ class _UpdateSheetState extends State<UpdateSheet> {
       );
 
       if (!mounted) return;
-      setState(() => _statusMessage = 'Integridad SHA-256 confirmada. Abriendo instalador...');
+      setState(() => _statusMessage = 'Descarga verificada. Abriendo el instalador…');
       await widget.updaterService.launchNativeInstaller(apkFile);
       if (mounted) Navigator.of(context).pop();
     } on OtaSecurityException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _statusMessage = null;
+        _error = e.message;
+      });
+    } on UpdateException catch (e) {
       if (!mounted) return;
       setState(() {
         _downloading = false;
@@ -82,7 +89,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
       setState(() {
         _downloading = false;
         _statusMessage = null;
-        _error = 'No se pudo descargar la actualización. Verifica tu conexión e inténtalo de nuevo.';
+        _error = UpdateException.from(e, downloading: true).message;
       });
     } catch (_) {
       if (!mounted) return;
@@ -136,8 +143,8 @@ class _UpdateSheetState extends State<UpdateSheet> {
               const SizedBox(height: 8),
               Text(
                 widget.release.sizeMb > 0
-                    ? 'Tamaño aproximado: ${widget.release.sizeMb.toStringAsFixed(1)} MB · Conserva todos tus datos cifrados.'
-                    : 'Conserva todos tus datos cifrados.',
+                    ? 'Tamaño aproximado: ${widget.release.sizeMb.toStringAsFixed(1)} MB · Conserva todos tus datos.'
+                    : 'Conserva todos tus datos.',
                 style: theme.textTheme.bodyMedium,
               ),
               if (_statusMessage != null) ...[

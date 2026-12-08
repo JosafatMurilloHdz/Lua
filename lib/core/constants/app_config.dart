@@ -10,15 +10,16 @@ class AppConfig {
     defaultValue: 'JosafatMurilloHdz/Lua',
   );
 
-  /// Client ID de OAuth 2.0 (Google Cloud Console) para respaldo en Drive appDataFolder.
-  static const String googleOAuthClientId = String.fromEnvironment(
-    'GOOGLE_OAUTH_CLIENT_ID',
-    defaultValue: '',
-  );
-
   static Uri get githubLatestReleaseUri => Uri.https(
         'api.github.com',
         '/repos/$githubRepo/releases/latest',
+      );
+
+  /// Manifiesto de la última release servido directamente por github.com (sin cuota de la API).
+  /// Se usa cuando la API responde con límite de uso o con un error temporal.
+  static Uri get githubLatestManifestUri => Uri.https(
+        'github.com',
+        '/$githubRepo/releases/latest/download/version.json',
       );
 
   /// Intervalo mínimo entre comprobaciones automáticas de OTA (12 horas).
