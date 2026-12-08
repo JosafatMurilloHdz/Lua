@@ -333,7 +333,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             Text('Tu privacidad primero', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 8),
             Text(
-              'Todos tus registros se guardan cifrados dentro de este teléfono con AES-256. Sin anuncios, sin suscripciones y sin cuentas obligatorias.',
+              'Todos tus registros se guardan protegidos dentro de este teléfono. Sin anuncios, sin suscripciones y sin cuentas obligatorias.',
               style: theme.textTheme.bodyLarge,
             ),
             const SizedBox(height: 16),

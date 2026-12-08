@@ -102,7 +102,9 @@ class AppDatabase extends _$AppDatabase {
             versionResult.isNotEmpty ? versionResult.first.values.first : null;
         if (cipherVersion == null || cipherVersion.toString().trim().isEmpty) {
           throw SqlCipherUnavailableException(
-            'SQLCipher no está cargado; se aborta la apertura para impedir escritura en texto plano.',
+            'Lúa no pudo activar la protección de tus datos en este teléfono, así que no abrió la app '
+            'para no dejarlos expuestos. Cierra Lúa e inténtalo de nuevo; si el problema continúa, '
+            'actualiza la app.',
           );
         }
 

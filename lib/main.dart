@@ -59,7 +59,7 @@ Future<void> _bootstrapAndRunApp() async {
     runApp(
       _DatabaseRecoveryApp(
         key: UniqueKey(),
-        title: 'Llave de cifrado no disponible',
+        title: 'No se pudo acceder a tus datos',
         message: e.message,
         keyManager: keyManager,
         onResetConfirmed: _resetLocalDatabaseAndRestart,
@@ -80,14 +80,13 @@ Future<void> _bootstrapAndRunApp() async {
       _DatabaseRecoveryApp(
         key: UniqueKey(),
         title: dbExistedBeforeOpen
-            ? 'No se pudo abrir la base cifrada'
-            : 'No se pudo inicializar la base cifrada',
+            ? 'No se pudieron abrir tus datos'
+            : 'No se pudo preparar Lúa',
         message: dbExistedBeforeOpen
-            ? 'El almacén seguro de Android o el archivo local de la base de datos no respondió '
-                'con la llave esperada. No se han borrado tus datos automáticamente. '
-                'Puedes reintentar o reiniciar la base local para restaurar desde un respaldo .luabackup.'
-            : 'Ocurrió un error al crear tu base de datos cifrada inicial en este dispositivo. '
-                'Puedes reintentar o reiniciar la inicialización local.',
+            ? 'Lúa no pudo abrir tus datos guardados en este teléfono. No se ha borrado nada. '
+                'Puedes reintentar o, como último recurso, empezar de nuevo y restaurar tu respaldo.'
+            : 'Ocurrió un error al preparar Lúa en este teléfono por primera vez. '
+                'Puedes reintentar.',
         diagnosticDetail: trimmedDetail,
         keyManager: keyManager,
         onResetConfirmed: _resetLocalDatabaseAndRestart,
@@ -506,10 +505,10 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('¿Reiniciar la base local?'),
+        title: const Text('¿Empezar de nuevo en este teléfono?'),
         content: const Text(
-          'Esta acción eliminará el archivo cifrado local inaccesible y creará una base nueva '
-          'para que puedas importar tu respaldo .luabackup o iniciar desde cero.',
+          'Se borrarán los datos de Lúa que hay ahora en este teléfono (ya no se pueden abrir) '
+          'y se creará un espacio nuevo para que restaures tu respaldo o empieces desde cero.',
         ),
         actions: [
           TextButton(
@@ -518,7 +517,7 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Reiniciar base local'),
+            child: const Text('Sí, empezar de nuevo'),
           ),
         ],
       ),
@@ -556,17 +555,23 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
                   if (widget.diagnosticDetail != null &&
                       widget.diagnosticDetail!.isNotEmpty) ...[
                     const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.05),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: SelectableText(
-                        widget.diagnosticDetail!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 11, color: Colors.black54),
-                      ),
+                    ExpansionTile(
+                      title: const Text('Detalle para soporte'),
+                      tilePadding: EdgeInsets.zero,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: SelectableText(
+                            widget.diagnosticDetail!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 11, color: Colors.black54),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                   const SizedBox(height: 24),
@@ -582,7 +587,7 @@ class _DatabaseRecoveryAppState extends State<_DatabaseRecoveryApp> {
                     OutlinedButton.icon(
                       onPressed: () => _confirmAndReset(ctx),
                       icon: const Icon(Icons.restore_rounded),
-                      label: const Text('Reiniciar base para restaurar respaldo'),
+                      label: const Text('Empezar de nuevo y restaurar respaldo'),
                     ),
                   ],
                 ],
@@ -613,7 +618,8 @@ class _FatalEncryptionErrorApp extends StatelessWidget {
                 const Icon(Icons.lock_outline_rounded, size: 56, color: Colors.red),
                 const SizedBox(height: 16),
                 const Text(
-                  'Error crítico de cifrado local',
+                  'No se pudo abrir Lúa de forma segura',
+                  textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 8),

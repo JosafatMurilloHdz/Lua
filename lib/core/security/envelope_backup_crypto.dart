@@ -46,14 +46,14 @@ class Argon2Params {
   factory Argon2Params.fromJson(Map<String, dynamic> json) {
     final alg = json['algorithm'];
     if (alg != null && alg != 'argon2id') {
-      throw BackupDecryptionException('Algoritmo KDF no soportado: $alg');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     final mem = json['memory_kib'];
     final iter = json['iterations'];
     final par = json['parallelism'];
     final hashLen = json['hash_length'] ?? 32;
     if (mem is! num || iter is! num || par is! num || hashLen is! num) {
-      throw BackupDecryptionException('Parámetros KDF inválidos en el encabezado.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     final memoryKiB = mem.toInt();
     final iterations = iter.toInt();
@@ -66,9 +66,7 @@ class Argon2Params {
         parallelism < minParallelism ||
         parallelism > maxParallelism ||
         hashLength != 32) {
-      throw BackupDecryptionException(
-        'Parámetros Argon2id fuera de rango seguro (memoria=$memoryKiB KiB, iter=$iterations, p=$parallelism).',
-      );
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     return Argon2Params(
       memoryKiB: memoryKiB,
@@ -79,7 +77,11 @@ class Argon2Params {
   }
 }
 
+const String _invalidBackupMessage =
+    'El archivo está dañado o no es un respaldo de Lúa, así que no se puede abrir.';
+
 /// Excepción lanzada cuando falla el descifrado, la contraseña o la integridad AAD.
+/// Los mensajes se muestran tal cual a la usuaria, por eso evitan términos técnicos.
 class BackupDecryptionException implements Exception {
   BackupDecryptionException(
     this.message, {
@@ -118,9 +120,7 @@ class BackupMigrator {
   static Map<String, dynamic> migrateToCurrent(Map<String, dynamic> rawPayload) {
     final version = (rawPayload['backup_format_version'] as num?)?.toInt() ?? 0;
     if (version < 1) {
-      throw BackupDecryptionException(
-        'Versión de formato de respaldo inválida o ausente: $version',
-      );
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     if (version > currentFormatVersion) {
       throw BackupDecryptionException(
@@ -304,8 +304,8 @@ class EnvelopeBackupCrypto {
     try {
       final decoded = jsonDecode(utf8.decode(encryptedBytes)) as Map<String, dynamic>;
       return Map<String, dynamic>.from(decoded['header'] as Map<String, dynamic>);
-    } catch (e) {
-      throw BackupDecryptionException('Archivo .luabackup inválido o corrupto: $e');
+    } catch (_) {
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
   }
 
@@ -370,27 +370,27 @@ class EnvelopeBackupCrypto {
     try {
       envelope = jsonDecode(utf8.decode(encryptedBytes)) as Map<String, dynamic>;
     } catch (_) {
-      throw BackupDecryptionException('El archivo seleccionado no es un respaldo válido de Lúa.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
 
     final headerRaw = envelope['header'];
     if (headerRaw is! Map<String, dynamic>) {
-      throw BackupDecryptionException('Encabezado del respaldo ausente o dañado.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     if (headerRaw['magic'] != magicFormat) {
-      throw BackupDecryptionException('Formato de sobre criptográfico no reconocido.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
 
     final kdfRaw = headerRaw['kdf'];
     if (kdfRaw is! Map) {
-      throw BackupDecryptionException('Parámetros KDF ausentes o dañados en el respaldo.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     final argon2Params = Argon2Params.fromJson(Map<String, dynamic>.from(kdfRaw));
 
     final blockKey = useRecoveryBlock ? 'wrapped_dek_recovery' : 'wrapped_dek_password';
     final wrappedBlockRaw = headerRaw[blockKey];
     if (wrappedBlockRaw is! Map) {
-      throw BackupDecryptionException('Bloque criptográfico de llave ausente o dañado.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
     final wrappedBlock = Map<String, dynamic>.from(wrappedBlockRaw);
 
@@ -419,7 +419,7 @@ class EnvelopeBackupCrypto {
         throw const FormatException('Longitudes de nonce o MAC inválidas');
       }
     } catch (_) {
-      throw BackupDecryptionException('Estructura cifrada del respaldo incompleta o corrupta.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
 
     final aesGcm = AesGcm.with256bits();
@@ -432,7 +432,7 @@ class EnvelopeBackupCrypto {
       );
     } on SecretBoxAuthenticationError {
       throw BackupDecryptionException(
-        'Fallo de verificación de integridad (AAD/GCM). El archivo fue alterado o está dañado.',
+        'El respaldo está dañado o fue modificado, por lo que no se puede abrir.',
       );
     }
 
@@ -441,7 +441,7 @@ class EnvelopeBackupCrypto {
       final jsonStr = utf8.decode(gzip.decode(decryptedGzip));
       rawPayload = jsonDecode(jsonStr) as Map<String, dynamic>;
     } catch (_) {
-      throw BackupDecryptionException('No se pudo descomprimir el contenido JSON del respaldo.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
 
     final migrated = BackupMigrator.migrateToCurrent(rawPayload);
@@ -503,7 +503,7 @@ class EnvelopeBackupCrypto {
         throw const FormatException('Longitudes del bloque envuelto inválidas');
       }
     } catch (_) {
-      throw BackupDecryptionException('El bloque de llave del respaldo está corrupto.');
+      throw BackupDecryptionException(_invalidBackupMessage);
     }
 
     final kek = await _deriveArgon2Key(secret: secret, salt: salt, params: params);

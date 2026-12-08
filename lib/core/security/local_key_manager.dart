@@ -71,8 +71,8 @@ class LocalKeyManager {
     }
     if (databaseFileExists) {
       throw DatabaseKeyMissingException(
-        'Existe una base de datos local cifrada, pero su llave en Android Keystore no está disponible. '
-        'Puedes restaurar desde un respaldo .luabackup o reiniciar la base local.',
+        'Lúa no pudo acceder a tus datos guardados en este teléfono. No se ha borrado nada. '
+        'Puedes reintentar o, como último recurso, empezar de nuevo y restaurar tu respaldo.',
       );
     }
     return createAndSaveDatabaseKeyHex();

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,6 +23,7 @@ import '../../core/ui/lua_progress_dialog.dart';
 import '../../core/ui/lua_section_header.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 import '../cloud_sync/backup_payload_service.dart';
+import '../cloud_sync/drive_backup_exception.dart';
 import '../cloud_sync/google_drive_backup_service.dart';
 import '../cloud_sync/saf_backup_service.dart';
 import '../cycle_engine/models/cycle_models.dart';
@@ -222,7 +222,7 @@ class ProfileScreen extends ConsumerWidget {
                 ),
                 SwitchListTile(
                   secondary: const Icon(Icons.screenshot_monitor_rounded),
-                  title: const Text('Protección de pantalla (FLAG_SECURE)'),
+                  title: const Text('Protección de pantalla'),
                   subtitle: const Text('Impide capturas y oculta Lúa en apps recientes'),
                   value: profile.pantallaSegura,
                   onChanged: (v) async {
@@ -302,7 +302,7 @@ class ProfileScreen extends ConsumerWidget {
                     ],
                   ),
                   Text(
-                    'Sobreviven a reinicios del teléfono y actualizaciones OTA. En pantalla bloqueada muestran el texto neutro que elijas.',
+                    'Siguen activos aunque reinicies el teléfono o actualices Lúa. En pantalla bloqueada muestran el texto neutro que elijas.',
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 10),
@@ -347,20 +347,20 @@ class ProfileScreen extends ConsumerWidget {
           ),
 
           const SizedBox(height: 24),
-          const LuaSectionHeader(title: 'Respaldos cifrados'),
+          const LuaSectionHeader(title: 'Respaldos'),
           const SizedBox(height: 8),
-          // Respaldos cifrados: Google Drive appDataFolder + SAF
+          // Respaldos: Google Drive + archivo guardado donde elija la usuaria
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Respaldo cifrado (Google Drive y SAF)',
+                  Text('Respaldo de tu historial',
                       style: theme.textTheme.titleMedium),
                   const SizedBox(height: 6),
                   Text(
-                    'Cifrado de sobre AES-256-GCM + Argon2id (64 MiB) + código de recuperación. Historial rotativo de 5 copias en appDataFolder.',
+                    'Tus respaldos se protegen con una contraseña que solo tú conoces y un código de recuperación. En Google Drive se conservan las últimas 5 copias.',
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 12),
@@ -386,7 +386,7 @@ class ProfileScreen extends ConsumerWidget {
                       driveState?.ultimoRespaldoExitoso != null
                           ? _formatBackupTimestamp(
                               driveState!.ultimoRespaldoExitoso!)
-                          : 'Vincula tu cuenta y respalda para tener una copia cifrada.',
+                          : 'Vincula tu cuenta de Google y respalda para tener una copia segura.',
                       style: theme.textTheme.bodySmall,
                     ),
                   ),
@@ -403,7 +403,7 @@ class ProfileScreen extends ConsumerWidget {
                       OutlinedButton.icon(
                         onPressed: () => _restoreFromDrive(context, ref),
                         icon: const Icon(Icons.cloud_download_outlined),
-                        label: const Text('Restaurar Drive'),
+                        label: const Text('Restaurar de Drive'),
                       ),
                       OutlinedButton.icon(
                         onPressed: () => _disconnectDrive(context, ref),
@@ -413,14 +413,19 @@ class ProfileScreen extends ConsumerWidget {
                       OutlinedButton.icon(
                         onPressed: () => _exportSaf(context, ref),
                         icon: const Icon(Icons.save_alt_rounded),
-                        label: const Text('Exportar SAF'),
+                        label: const Text('Guardar en archivo'),
                       ),
                       OutlinedButton.icon(
                         onPressed: () => _importSaf(context, ref),
                         icon: const Icon(Icons.restore_rounded),
-                        label: const Text('Restaurar SAF'),
+                        label: const Text('Restaurar de archivo'),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Con "Guardar en archivo" eliges dónde queda tu respaldo: en el teléfono o en otra nube instalada, como OneDrive.',
+                    style: theme.textTheme.bodySmall,
                   ),
                 ],
               ),
@@ -435,7 +440,7 @@ class ProfileScreen extends ConsumerWidget {
             child: ListTile(
               leading: const Icon(Icons.system_update_rounded),
               title: const Text('Buscar actualizaciones de Lúa'),
-              subtitle: const Text('Directo desde GitHub Releases (${AppConfig.githubRepo})'),
+              subtitle: const Text('Comprueba si hay una versión nueva'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => _checkUpdates(context, ref),
             ),
@@ -590,6 +595,17 @@ class ProfileScreen extends ConsumerWidget {
     }
   }
 
+  /// Mensaje de error visible el tiempo suficiente para leerlo, con botón de cierre.
+  void _showErrorSnack(ScaffoldMessengerState messenger, String message) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 8),
+        showCloseIcon: true,
+      ),
+    );
+  }
+
   /// Fecha legible del último respaldo (UI-048): ISO-8601 UTC → hora local.
   String _formatBackupTimestamp(String iso) {
     final dt = DateTime.tryParse(iso)?.toLocal();
@@ -602,7 +618,7 @@ class ProfileScreen extends ConsumerWidget {
   }
 
   /// Ejecuta una operación larga con diálogo de progreso no descartable
-  /// (UI-052): bloquea interacciones durante cifrado/descifrado y cierra el
+  /// (UI-052): bloquea interacciones mientras se respalda o restaura y cierra el
   /// diálogo pase lo que pase, incluso si la operación falla.
   Future<T?> _runWithProgress<T>(
     BuildContext context,
@@ -630,7 +646,7 @@ class ProfileScreen extends ConsumerWidget {
                   ),
                   SizedBox(height: 12),
                   Text(
-                    'Cifrando o descifrando tu historial. No cierres la app.',
+                    'Esto puede tardar unos segundos. No cierres la app.',
                     textAlign: TextAlign.center,
                   ),
                 ],
@@ -676,7 +692,7 @@ class ProfileScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Sin este código no habrá forma técnica de abrir tus respaldos si olvidas la contraseña. Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
+                  'Sin este código no podrás abrir tus respaldos si olvidas la contraseña. Guárdalo en un lugar seguro fuera del teléfono (papel o gestor de contraseñas).',
                   style: TextStyle(fontSize: 12),
                 ),
               ],
@@ -1216,6 +1232,7 @@ class ProfileScreen extends ConsumerWidget {
   }
 
   Future<void> _connectAndConfigureDrive(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
     final drive = GoogleDriveBackupService(
       db: ref.read(appDatabaseProvider),
       keyManager: ref.read(localKeyManagerProvider),
@@ -1233,7 +1250,7 @@ class ProfileScreen extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Se guardará en el espacio oculto appDataFolder cifrado de extremo a extremo. Si olvidas tu contraseña y tu código de recuperación no habrá forma técnica de abrir las copias.',
+                'Tu respaldo se guardará en un espacio privado de tu Google Drive que solo Lúa puede abrir. Si olvidas tu contraseña y tu código de recuperación, nadie podrá abrirlo.',
               ),
               const SizedBox(height: 12),
               IncognitoTextField(
@@ -1271,9 +1288,9 @@ class ProfileScreen extends ConsumerWidget {
     }
 
     try {
-      // Progreso bloqueante (UI-052): la vinculación y el cifrado tardan;
+      // Progreso bloqueante (UI-052): la vinculación y el respaldo tardan;
       // no se permiten acciones dobles mientras tanto.
-      final res = await _runWithProgress(context, () async {
+      final recoveryCode = await _runWithProgress(context, () async {
         final connected = await drive.connectGoogleAccount();
         if (!connected) return null;
         return await drive.configureBackupPassphraseAndUpload(
@@ -1281,10 +1298,10 @@ class ProfileScreen extends ConsumerWidget {
         );
       });
       if (!context.mounted) return;
-      if (res == null) {
+      if (recoveryCode == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Se canceló la vinculación con Google Drive. No se modificó ningún respaldo.'),
+            content: Text('No elegiste ninguna cuenta de Google. No se modificó ningún respaldo.'),
           ),
         );
         return;
@@ -1293,23 +1310,21 @@ class ProfileScreen extends ConsumerWidget {
       // de que se guardó antes de dejar cerrar el diálogo.
       await _showRecoveryCodeDialog(
         context: context,
-        recoveryCode: res.recoveryCode,
-        introText: res.uploaded
-            ? 'Respaldo cifrado subido a Google Drive appDataFolder.'
-            : 'Cifrado configurado localmente; el respaldo se subirá al completar la sesión OAuth.',
+        recoveryCode: recoveryCode,
+        introText: 'Tu respaldo ya está guardado en Google Drive.',
       );
+    } on DriveBackupException catch (e) {
+      _showErrorSnack(messenger, e.message);
     } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No se pudo completar el respaldo en Google Drive. Intenta de nuevo.'),
-          ),
-        );
-      }
+      _showErrorSnack(
+        messenger,
+        'No se pudo completar el respaldo en Google Drive. Inténtalo de nuevo.',
+      );
     }
   }
 
   Future<void> _restoreFromDrive(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
     final drive = GoogleDriveBackupService(
       db: ref.read(appDatabaseProvider),
       keyManager: ref.read(localKeyManagerProvider),
@@ -1328,7 +1343,7 @@ class ProfileScreen extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'Se descargará tu copia cifrada más reciente en appDataFolder y reemplazará el historial local.',
+                  'Se descargará tu respaldo más reciente de Google Drive y reemplazará el historial de este teléfono.',
                 ),
                 const SizedBox(height: 8),
                 SwitchListTile(
@@ -1409,7 +1424,7 @@ class ProfileScreen extends ConsumerWidget {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Se canceló la conexión con Google Drive.'),
+              content: Text('No elegiste ninguna cuenta de Google. No se restauró nada.'),
             ),
           );
         }
@@ -1431,21 +1446,14 @@ class ProfileScreen extends ConsumerWidget {
         );
       }
     } on BackupDecryptionException catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message)),
-        );
-      }
+      _showErrorSnack(messenger, e.message);
+    } on DriveBackupException catch (e) {
+      _showErrorSnack(messenger, e.message);
     } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'No se pudo restaurar desde Google Drive. Verifica tu conexión y tu contraseña o código de recuperación.',
-            ),
-          ),
-        );
-      }
+      _showErrorSnack(
+        messenger,
+        'No se pudo restaurar desde Google Drive. Inténtalo de nuevo más tarde.',
+      );
     }
   }
 
@@ -1455,7 +1463,7 @@ class ProfileScreen extends ConsumerWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Desvincular Google Drive'),
         content: const Text(
-          'Se cerrará la sesión de Google Drive y se desactivarán los respaldos automáticos en la nube. Tus datos locales en este teléfono no se borrarán.',
+          'Se cerrará la sesión de Google en Lúa y se desactivarán los respaldos automáticos en la nube. Tus datos en este teléfono no se borrarán.',
         ),
         actions: [
           TextButton(
@@ -1486,12 +1494,13 @@ class ProfileScreen extends ConsumerWidget {
   }
 
   Future<void> _exportSaf(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
     final passCtrl = TextEditingController();
     final recovery = EnvelopeBackupCrypto.generateRecoveryCode();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Exportar archivo cifrado (.luabackup)'),
+        title: const Text('Guardar respaldo en un archivo'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1545,12 +1554,12 @@ class ProfileScreen extends ConsumerWidget {
 
     try {
       final db = ref.read(appDatabaseProvider);
-      // Progreso bloqueante (UI-052): cifrado + selector SAF en un solo paso.
+      // Progreso bloqueante (UI-052): preparación del respaldo + selector de archivos en un solo paso.
       final uri = await _runWithProgress(
         context,
         () async {
           final payload = await BackupPayloadService(db).exportLogicalPayload();
-          // DEK efímera exclusiva para el archivo SAF exportado (no altera la DEK de Drive)
+          // DEK efímera exclusiva para el archivo exportado (no altera la DEK de Drive)
           final safDek = LocalKeyManager.generateRandomBytes(32);
           final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
             logicalPayload: payload,
@@ -1568,7 +1577,7 @@ class ProfileScreen extends ConsumerWidget {
       );
       if (context.mounted && uri != null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Respaldo local cifrado guardado correctamente.')),
+          const SnackBar(content: Text('Respaldo guardado correctamente.')),
         );
         // El archivo ya existe con este código: se exige confirmación
         // explícita de que se guardó antes de continuar.
@@ -1576,32 +1585,44 @@ class ProfileScreen extends ConsumerWidget {
           context: context,
           recoveryCode: recovery,
           introText:
-              'Respaldo local cifrado guardado correctamente. Este código abre tu archivo .luabackup si olvidas la contraseña.',
+              'Tu respaldo se guardó correctamente. Este código abre tu archivo de respaldo si olvidas la contraseña.',
         );
       }
+    } on PlatformException catch (e) {
+      _showErrorSnack(
+        messenger,
+        e.code == 'SAF_UNAVAILABLE'
+            ? 'Tu teléfono no tiene un explorador de archivos disponible para guardar el respaldo.'
+            : 'No se pudo guardar el archivo. Revisa que haya espacio disponible e inténtalo de nuevo.',
+      );
     } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No se pudo exportar el archivo cifrado. Intenta de nuevo.'),
-          ),
-        );
-      }
+      _showErrorSnack(
+        messenger,
+        'No se pudo guardar el respaldo. Inténtalo de nuevo.',
+      );
     }
   }
 
   Future<void> _importSaf(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
     Uint8List? bytes;
     try {
       bytes = await SafBackupService(
         biometricLockService: ref.read(biometricLockServiceProvider),
       ).importEncryptedBackup();
+    } on PlatformException catch (e) {
+      _showErrorSnack(
+        messenger,
+        switch (e.code) {
+          'FILE_TOO_LARGE' => 'El archivo es demasiado grande para ser un respaldo de Lúa.',
+          'SAF_UNAVAILABLE' =>
+            'Tu teléfono no tiene un explorador de archivos disponible para abrir el respaldo.',
+          _ => 'No se pudo leer el archivo seleccionado.',
+        },
+      );
+      return;
     } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No se pudo leer el archivo seleccionado.')),
-        );
-      }
+      _showErrorSnack(messenger, 'No se pudo leer el archivo seleccionado.');
       return;
     }
     if (bytes == null || !context.mounted) return;
@@ -1612,7 +1633,7 @@ class ProfileScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setState) => AlertDialog(
-          title: const Text('Restaurar respaldo .luabackup'),
+          title: const Text('Restaurar desde archivo'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1656,7 +1677,7 @@ class ProfileScreen extends ConsumerWidget {
         ),
         title: const Text('Reemplazar tu historial local'),
         content: const Text(
-          'El archivo .luabackup reemplazará por completo los datos de este teléfono: '
+          'El archivo de respaldo reemplazará por completo los datos de este teléfono: '
           'periodos, registros diarios, síntomas, intimidad, embarazo, anticoncepción, '
           'recordatorios y tu perfil.\n\n'
           'Lo que tengas ahora y no esté en el respaldo se perderá. ¿Deseas continuar?',
@@ -1733,6 +1754,7 @@ class ProfileScreen extends ConsumerWidget {
   }
 
   Future<void> _checkUpdates(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
     final updater = GithubUpdaterService(
       biometricLockService: ref.read(biometricLockServiceProvider),
     );
@@ -1754,29 +1776,13 @@ class ProfileScreen extends ConsumerWidget {
         isScrollControlled: true,
         builder: (_) => UpdateSheet(release: info, updaterService: updater),
       );
-    } on DioException {
-      // UI-059: errores específicos, no todo es "sin conexión".
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Sin conexión para comprobar actualizaciones.')),
-        );
-      }
-    } on FormatException {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No se pudo interpretar la información de GitHub. Intenta más tarde.'),
-          ),
-        );
-      }
+    } on UpdateException catch (e) {
+      _showErrorSnack(messenger, e.message);
     } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No se pudo comprobar la versión. Intenta de nuevo más tarde.'),
-          ),
-        );
-      }
+      _showErrorSnack(
+        messenger,
+        'No se pudo comprobar la versión. Inténtalo de nuevo más tarde.',
+      );
     }
   }
 
