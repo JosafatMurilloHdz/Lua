@@ -874,12 +874,13 @@ class ProfileScreen extends ConsumerWidget {
                       // Colores por brillo (bug de contraste reportado): el
                       // banner claro con texto de tema oscuro era ilegible.
                       final bright = Theme.of(ctx).brightness;
-                      final bannerBg = bright == Brightness.dark
-                          ? LuaColors.pregnancyPostpartum.surfaceTint
-                          : LuaColors.pregnancyPostpartum.background;
-                      final bannerFg = bright == Brightness.dark
-                          ? LuaDarkPalettes.pregnancyPostpartum.accessibleText
-                          : LuaColors.pregnancyPostpartum.accessibleText;
+                      // Fondo y texto de la MISMA paleta por brillo: la clara
+                      // en modo claro, la oscura en modo oscuro (contraste AA).
+                      final palette = bright == Brightness.dark
+                          ? LuaDarkPhasePalettes.pregnancyPostpartum
+                          : LuaColors.pregnancyPostpartum;
+                      final bannerBg = palette.background;
+                      final bannerFg = palette.accessibleText;
                       return Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(

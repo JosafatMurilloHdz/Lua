@@ -243,17 +243,17 @@ class CycleRingPainter extends CustomPainter {
     switch (kind) {
       case CycleDayKind.confirmedPeriod:
       case CycleDayKind.estimatedPeriod:
-        return LuaDarkPalettes.menstrual;
+        return LuaDarkPhasePalettes.menstrual;
       case CycleDayKind.fertileWindow:
-        return LuaDarkPalettes.fertile;
+        return LuaDarkPhasePalettes.fertile;
       case CycleDayKind.estimatedOvulation:
-        return LuaDarkPalettes.ovulation;
+        return LuaDarkPhasePalettes.ovulation;
       case CycleDayKind.pregnancy:
       case CycleDayKind.postpartum:
       case CycleDayKind.delay:
-        return LuaDarkPalettes.pregnancyPostpartum;
+        return LuaDarkPhasePalettes.pregnancyPostpartum;
       default:
-        return LuaDarkPalettes.calmFollicular;
+        return LuaDarkPhasePalettes.calmFollicular;
     }
   }
 
