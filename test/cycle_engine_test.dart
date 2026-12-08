@@ -765,5 +765,113 @@ void main() {
       expect(summary.todayStatus.kind, isNot(CycleDayKind.delay));
       expect(summary.daysUntilNextPeriod, 2);
     });
+
+    test('40. Sin periodos en SOP y fechas previas al primer periodo nunca muestran "Día null"', () {
+      final sopEmpty = engine.analyze(
+        const CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: [],
+          goalMode: UserGoalMode.irregularSop,
+        ),
+      );
+      expect(sopEmpty.todayStatus.primaryTitle, isNot(contains('null')));
+      expect(sopEmpty.confidence, ConfidenceLevel.noAplica);
+
+      final beforeFirst = engine.evaluateDateForInput(
+        CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: buildPeriods(['2026-03-01']),
+        ),
+        '2026-02-15',
+      );
+      expect(beforeFirst.primaryTitle, isNot(contains('null')));
+    });
+
+    test('41. Durante un retraso activo las fechas futuras no proyectan ventana fértil fantasma', () {
+      final periods = buildPeriods(['2026-01-01', '2026-01-29']);
+      // Siguiente esperado: 2026-02-26. Hoy es 2026-03-05 (7 días de retraso).
+      final input = CycleEngineInput(todayIso: '2026-03-05', periods: periods);
+      final today = engine.analyze(input).todayStatus;
+      expect(today.kind, CycleDayKind.delay);
+
+      // 2026-03-10 habría sido ventana fértil si se hubiera asumido ciclo nuevo.
+      final futureDuringDelay = engine.evaluateDateForInput(input, '2026-03-10');
+      expect(futureDuringDelay.kind, isNot(CycleDayKind.fertileWindow));
+      expect(futureDuringDelay.kind, isNot(CycleDayKind.estimatedOvulation));
+      expect(futureDuringDelay.probabilityLabel, PregnancyProbabilityLabel.oculta);
+    });
+
+    test('42. Pérdida archivada con periodos previos no cae en retraso y posparto respeta retorno de periodo', () {
+      final periods = buildPeriods(['2025-10-01', '2025-10-29']);
+      final archived = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-10',
+          periods: periods,
+          goalMode: UserGoalMode.embarazo,
+          pregnancy: const PregnancyInput(
+            lmpDateIso: '2025-11-10',
+            stage: 'perdida_archivada',
+          ),
+        ),
+      );
+      expect(archived.todayStatus.kind, isNot(CycleDayKind.delay));
+      expect(archived.delayGuidanceMessage, isNull);
+      expect(archived.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
+
+      final postpartumReturn = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-05-03',
+          periods: buildPeriods(['2026-05-01']),
+          goalMode: UserGoalMode.posparto,
+          pregnancy: const PregnancyInput(
+            lmpDateIso: '2025-06-01',
+            stage: 'posparto',
+            stageEndDateIso: '2026-03-01',
+          ),
+        ),
+      );
+      expect(postpartumReturn.todayStatus.kind, CycleDayKind.confirmedPeriod);
+    });
+
+    test('43. Calibración post-hormonal oculta probabilidad y periodo abierto en futuro es estimado', () {
+      final periods = [
+        const ConfirmedPeriodRecord(id: 1, startDateIso: '2026-03-01', endDateIso: null),
+      ];
+      final postHormonal = engine.analyze(
+        CycleEngineInput(
+          todayIso: '2026-03-12',
+          periods: periods,
+          hormonalExitDateIso: '2026-02-20',
+        ),
+      );
+      expect(postHormonal.postHormonalCalibrationActive, isTrue);
+      expect(postHormonal.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
+
+      final openFuture = engine.evaluateDateForInput(
+        CycleEngineInput(todayIso: '2026-03-02', periods: periods),
+        '2026-03-04',
+      );
+      expect(openFuture.kind, CycleDayKind.estimatedPeriod);
+    });
+
+    test('44. Embarazo respeta eddOverrideIso ajustada por ultrasonido', () {
+      // FPP 2026-10-08 -> FUM efectiva 2026-01-01 (280 días antes).
+      // Al 2026-04-12 = 101 días = 14 semanas y 3 días.
+      final summary = engine.analyze(
+        const CycleEngineInput(
+          todayIso: '2026-04-12',
+          periods: [],
+          goalMode: UserGoalMode.embarazo,
+          pregnancy: PregnancyInput(
+            lmpDateIso: '2025-12-15',
+            eddOverrideIso: '2026-10-08',
+            stage: 'gestacion',
+          ),
+        ),
+      );
+      expect(summary.todayStatus.kind, CycleDayKind.pregnancy);
+      expect(summary.todayStatus.pregnancyWeek, 14);
+      expect(summary.todayStatus.pregnancyDayRemainder, 3);
+    });
   });
 }

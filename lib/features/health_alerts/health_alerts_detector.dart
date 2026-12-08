@@ -58,6 +58,8 @@ class HealthAlertsDetector {
     required List<SymptomFactInput> symptoms,
     required List<FluidFactInput> fluids,
     required String todayIso,
+    UserGoalMode goalMode = UserGoalMode.ciclo,
+    bool hasIntimacyPainRecent = false,
   }) {
     final alerts = <PreventiveHealthAlert>[];
     final sorted = [...periods]
@@ -65,48 +67,68 @@ class HealthAlertsDetector {
 
     // Ventana clínica reciente (~6 ciclos / 180 días) para patrones crónicos
     final cutoff180 = LocalDateUtil.addDays(todayIso, -180);
+    final suppressCycleLengthAlerts = goalMode.isHormonalSuppressed ||
+        goalMode == UserGoalMode.embarazo ||
+        goalMode == UserGoalMode.posparto;
 
-    // 1. Ciclos repetidamente muy cortos (< 21 días) o largos (> 35 días) en últimos 6 ciclos recientes
-    final recentLengths = <int>[];
-    for (var i = 1; i < sorted.length; i++) {
-      final prev = sorted[i - 1];
-      final curr = sorted[i];
-      if (prev.isAtypical || curr.isAtypical) continue;
-      if (LocalDateUtil.compare(curr.startDateIso, cutoff180) < 0) continue;
-      final diff = LocalDateUtil.daysBetween(prev.startDateIso, curr.startDateIso);
-      if (diff >= 10 && diff <= 120) recentLengths.add(diff);
-    }
-    final lastSix = recentLengths.length > 6
-        ? recentLengths.sublist(recentLengths.length - 6)
-        : recentLengths;
-    final shortOrLongCount = lastSix.where((l) => l < 21 || l > 35).length;
+    // 1. Ciclos repetidamente muy cortos (< 21 días), largos (> 35 días) o
+    // amenorrea prolongada (> 90 días sin sangrado en modo natural)
+    if (!suppressCycleLengthAlerts) {
+      final recentLengths = <int>[];
+      for (var i = 1; i < sorted.length; i++) {
+        final prev = sorted[i - 1];
+        final curr = sorted[i];
+        if (prev.isAtypical || curr.isAtypical) continue;
+        if (LocalDateUtil.compare(curr.startDateIso, cutoff180) < 0 ||
+            LocalDateUtil.compare(curr.startDateIso, todayIso) > 0) {
+          continue;
+        }
+        final diff = LocalDateUtil.daysBetween(prev.startDateIso, curr.startDateIso);
+        if (diff >= 10) recentLengths.add(diff);
+      }
+      final lastSix = recentLengths.length > 6
+          ? recentLengths.sublist(recentLengths.length - 6)
+          : recentLengths;
+      final shortOrLongCount = lastSix.where((l) => l < 21 || l > 35).length;
+      final daysSinceLast = sorted.isNotEmpty
+          ? LocalDateUtil.daysBetween(sorted.last.startDateIso, todayIso)
+          : 0;
+      final prolongedAmenorrhea =
+          sorted.isNotEmpty && daysSinceLast > 90 && !sorted.last.isAtypical;
 
-    if (shortOrLongCount >= 2) {
-      alerts.add(
-        const PreventiveHealthAlert(
-          id: 'irregular_cycles_sop_thyroid',
-          title: 'Ciclos recurrentes fuera del rango de 21 a 35 días',
-          summary:
-              'En tus últimos registros varios ciclos duraron menos de 21 días o más de 35 días. Comentarlo en revisión ginecológica ayuda a descartar causas tratables como Síndrome de Ovario Poliquístico (SOP), cambios tiroideos o niveles de prolactina.',
-          questionsForDoctor: [
-            '¿Conviene revisar mi perfil hormonal, tiroides y prolactina?',
-            '¿Mi patrón de ciclos requiere un ultrasonido pélvico de control?',
-          ],
-          level: PreventiveAlertLevel.consultationSuggested,
-        ),
-      );
+      if (shortOrLongCount >= 2 || prolongedAmenorrhea) {
+        alerts.add(
+          PreventiveHealthAlert(
+            id: 'irregular_cycles_sop_thyroid',
+            title: prolongedAmenorrhea && shortOrLongCount < 2
+                ? 'Más de 90 días sin registro de periodo'
+                : 'Ciclos recurrentes fuera del rango de 21 a 35 días',
+            summary: prolongedAmenorrhea && shortOrLongCount < 2
+                ? 'Han pasado más de 90 días desde tu último periodo registrado. Comentarlo en consulta ginecológica ayuda a descartar embarazo, cambios tiroideos, prolactina o Síndrome de Ovario Poliquístico (SOP).'
+                : 'En tus últimos registros varios ciclos duraron menos de 21 días o más de 35 días. Comentarlo en revisión ginecológica ayuda a descartar causas tratables como Síndrome de Ovario Poliquístico (SOP), cambios tiroideos o niveles de prolactina.',
+            questionsForDoctor: const [
+              '¿Conviene revisar mi perfil hormonal, tiroides y prolactina?',
+              '¿Mi patrón de ciclos requiere un ultrasonido pélvico de control?',
+            ],
+            level: PreventiveAlertLevel.consultationSuggested,
+          ),
+        );
+      }
     }
 
     // 2. Dolor incapacitante (8-10) + dolor pélvico fuera de la regla o dispareunia -> endometriosis
     final recentSymptoms = symptoms.where(
-      (s) => LocalDateUtil.compare(s.dateIso, cutoff180) >= 0,
+      (s) =>
+          LocalDateUtil.compare(s.dateIso, cutoff180) >= 0 &&
+          LocalDateUtil.compare(s.dateIso, todayIso) <= 0,
     );
     final hasSevereCramps = recentSymptoms.any(
       (s) => s.code == 'colicos' && s.intensity >= 8,
     );
-    final hasPelvicOrSexPain = recentSymptoms.any(
-      (s) => s.code == 'dolor_fuera_regla' || s.code == 'dispareunia',
-    );
+    final hasPelvicOrSexPain = hasIntimacyPainRecent ||
+        recentSymptoms.any(
+          (s) => s.code == 'dolor_fuera_regla' || s.code == 'dispareunia',
+        );
     if (hasSevereCramps && hasPelvicOrSexPain) {
       alerts.add(
         const PreventiveHealthAlert(
@@ -126,7 +148,10 @@ class HealthAlertsDetector {
     // 3. Sangrados prolongados repetidos (> 8 días) o coágulos grandes + fatiga -> ferritina/anemia
     final recentPeriods = sorted.length > 6 ? sorted.sublist(sorted.length - 6) : sorted;
     final prolongedCount = recentPeriods.where((p) {
-      if (LocalDateUtil.compare(p.startDateIso, cutoff180) < 0) return false;
+      if (LocalDateUtil.compare(p.startDateIso, cutoff180) < 0 ||
+          LocalDateUtil.compare(p.startDateIso, todayIso) > 0) {
+        return false;
+      }
       if (p.endDateIso != null) {
         return LocalDateUtil.daysBetween(p.startDateIso, p.endDateIso!) + 1 > 8;
       }
@@ -156,35 +181,60 @@ class HealthAlertsDetector {
       );
     }
 
-    // 4. Señales agudas recientes (últimos 14 días) que ameritan consulta pronta
+    // 4. Señales agudas recientes (últimos 14 días), separando urgencias
+    // (hemorragia / dolor unilateral / fiebre) de señales infecciosas o cervicales.
     final fourteenDaysAgo = LocalDateUtil.addDays(todayIso, -14);
-    const acuteCodes = {
+    const urgentCodes = {
       'sangrado_cada_hora',
       'dolor_unilateral',
-      'sangrado_postcoital',
       'fiebre',
+    };
+    const infectionOrCervicalCodes = {
+      'sangrado_postcoital',
       'ardor_orinar',
     };
-    final recentAcute = symptoms.where(
+    final recentUrgent = symptoms.where(
       (s) =>
-          acuteCodes.contains(s.code) &&
-          LocalDateUtil.compare(s.dateIso, fourteenDaysAgo) >= 0,
+          urgentCodes.contains(s.code) &&
+          LocalDateUtil.compare(s.dateIso, fourteenDaysAgo) >= 0 &&
+          LocalDateUtil.compare(s.dateIso, todayIso) <= 0,
+    );
+    final recentInfection = symptoms.where(
+      (s) =>
+          infectionOrCervicalCodes.contains(s.code) &&
+          LocalDateUtil.compare(s.dateIso, fourteenDaysAgo) >= 0 &&
+          LocalDateUtil.compare(s.dateIso, todayIso) <= 0,
     );
     final recentAbnormalFluid = fluids.where(
       (f) =>
           (f.category == 'anomalo' || f.unusualOdor) &&
-          LocalDateUtil.compare(f.dateIso, fourteenDaysAgo) >= 0,
+          LocalDateUtil.compare(f.dateIso, fourteenDaysAgo) >= 0 &&
+          LocalDateUtil.compare(f.dateIso, todayIso) <= 0,
     );
 
-    if (recentAcute.isNotEmpty || recentAbnormalFluid.isNotEmpty) {
+    if (recentUrgent.isNotEmpty) {
+      alerts.add(
+        const PreventiveHealthAlert(
+          id: 'recent_acute_red_flags',
+          title: 'Señal aguda que amerita valoración médica pronta',
+          summary:
+              'En los últimos 14 días registraste una señal de atención prioritaria (sangrado muy abundante cada hora, dolor pélvico agudo de un solo lado o fiebre). Si persiste o empeora, acude a valoración médica inmediata.',
+          questionsForDoctor: [
+            '¿Necesito valoración clínica o ultrasonido inmediato para descartar urgencias?',
+            '¿Qué signos adicionales requieren acudir a urgencias de inmediato?',
+          ],
+          level: PreventiveAlertLevel.priorityCare,
+        ),
+      );
+    } else if (recentInfection.isNotEmpty || recentAbnormalFluid.isNotEmpty) {
       alerts.add(
         const PreventiveHealthAlert(
           id: 'recent_acute_red_flags',
           title: 'Señal reciente que conviene revisar pronto',
           summary:
-              'En los últimos 14 días anotaste un síntoma de atención pronta (sangrado muy abundante cada hora, dolor agudo unilateral, fiebre, ardor al orinar, sangrado tras relaciones o flujo inusual con olor/irritación). Evita automedicarte y acude a valoración médica.',
+              'En los últimos 14 días anotaste ardor al orinar, sangrado tras relaciones o flujo inusual con olor/irritación. Evita automedicarte y acude a valoración médica.',
           questionsForDoctor: [
-            '¿Requiere cultivo vaginal, examen general de orina o valoración inmediata?',
+            '¿Requiere cultivo vaginal, examen general de orina o valoración cervical?',
           ],
           level: PreventiveAlertLevel.priorityCare,
         ),

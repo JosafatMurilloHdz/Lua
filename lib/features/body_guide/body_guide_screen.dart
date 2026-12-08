@@ -118,6 +118,7 @@ class _BodyGuideScreenState extends ConsumerState<BodyGuideScreen> {
           )
           .toList(),
       todayIso: ref.watch(todayIsoProvider),
+      goalMode: goalMode,
     );
 
     final query = _normalize(_searchQuery);
