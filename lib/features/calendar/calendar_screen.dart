@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_config.dart';
+import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
 import '../cycle_engine/models/cycle_models.dart';
 
 import '../daily_logger/daily_logger_sheet.dart';
@@ -125,6 +127,20 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         input.goalMode != UserGoalMode.embarazo &&
         input.goalMode != UserGoalMode.posparto;
 
+    // Periodo confirmado que cubre la fecha seleccionada (UI-044): se ofrece
+    // "Editar fechas de periodo" en lugar de volver a ofrecer un inicio.
+    final periodRows = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
+    final covering =
+        periodRows.where((p) => LocalDateUtil.compare(_selectedDateIso, p.fechaInicio) >= 0 &&
+            (p.fechaFin == null ||
+                LocalDateUtil.compare(_selectedDateIso, p.fechaFin!) <= 0)).toList();
+    final coveredPeriod = covering.isNotEmpty ? covering.last : null;
+
+    // Detalle en modal en compacto o texto grande (UI-046): la rejilla nunca
+    // queda tapada por el detalle fijo.
+    final useModalDetail = LuaBreakpoints.isCompact(MediaQuery.sizeOf(context).width) ||
+        MediaQuery.textScaleOf(context) >= 1.5;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(_annualView ? 'Calendario $_selectedYear' : 'Calendario'),
@@ -159,29 +175,72 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           _LegendStrip(),
           Expanded(
             child: _annualView
-                ? _AnnualCalendarGrid(
-                    year: _selectedYear,
-                    evaluateDate: evalFast,
-                    onTapMonth: (month) {
-                      // Conserva el día seleccionado si pertenece al mes
-                      // abierto; en otro caso usa el día 1 del mes.
-                      final selected =
-                          DateTime.parse('${_selectedDateIso}T00:00:00');
-                      final keepDay =
-                          selected.year == _selectedYear && selected.month == month;
-                      final targetIso = LocalDateUtil.toIso(DateTime(
-                        _selectedYear,
-                        month,
-                        keepDay ? selected.day : 1,
-                      ));
-                      setState(() {
-                        _selectedDateIso = targetIso;
-                        _annualView = false;
-                      });
-                      WidgetsBinding.instance.addPostFrameCallback(
-                        (_) => _scrollToMonthOf(targetIso, animated: true),
-                      );
-                    },
+                ? Column(
+                    children: [
+                      // Navegación de año (UI-038): todas las fechas son
+                      // alcanzables desde la vista anual.
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            IconButton(
+                              tooltip: 'Año anterior',
+                              icon: const Icon(Icons.chevron_left_rounded),
+                              onPressed: () =>
+                                  setState(() => _selectedYear = _selectedYear - 1),
+                            ),
+                            Text(
+                              '$_selectedYear',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            IconButton(
+                              tooltip: 'Año siguiente',
+                              icon: const Icon(Icons.chevron_right_rounded),
+                              onPressed: () =>
+                                  setState(() => _selectedYear = _selectedYear + 1),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: _AnnualCalendarGrid(
+                          year: _selectedYear,
+                          evaluateDate: evalFast,
+                          onTapMonth: (month) {
+                            // Conserva el día seleccionado si pertenece al mes
+                            // abierto; en otro caso usa el día 1 del mes.
+                            final selected =
+                                DateTime.parse('${_selectedDateIso}T00:00:00');
+                            final keepDay = selected.year == _selectedYear &&
+                                selected.month == month;
+                            final targetIso = LocalDateUtil.toIso(DateTime(
+                              _selectedYear,
+                              month,
+                              keepDay ? selected.day : 1,
+                            ));
+                            setState(() {
+                              _selectedDateIso = targetIso;
+                              _annualView = false;
+                              // Si el mes objetivo queda fuera del rango visible,
+                              // el rango se recentra sobre él para que exista en
+                              // la lista y el scroll pueda alcanzarlo.
+                              final target =
+                                  DateTime(_selectedYear, month, 1);
+                              final inRange = months.any((m) =>
+                                  m.year == target.year && m.month == target.month);
+                              if (!inRange) {
+                                _months =
+                                    _buildMonthsRange(DateTime(_selectedYear, month, 1));
+                              }
+                            });
+                            WidgetsBinding.instance.addPostFrameCallback(
+                              (_) => _scrollToMonthOf(targetIso, animated: true),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   )
                 : ListView(
                     controller: _monthsScrollController,
@@ -195,8 +254,11 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                           key: _keyForMonth(monthStart),
                           monthStart: monthStart,
                           selectedDateIso: _selectedDateIso,
-                          onSelectDate: (iso) =>
-                              setState(() => _selectedDateIso = iso),
+                          onSelectDate: (iso) {
+                            setState(() => _selectedDateIso = iso);
+                            // Detalle en modal (UI-046): la rejilla queda libre.
+                            if (useModalDetail) _showSelectedDaySheet();
+                          },
                           evaluateDate: evalFast,
                           dailyLogs: dailyLogs,
                           intimacyEvents: intimacyEvents,
@@ -206,38 +268,238 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     ],
                   ),
           ),
-          Semantics(
-            liveRegion: true,
-            child: _SelectedDayDetailCard(
-              dateIso: _selectedDateIso,
-              status: selectedStatus,
-              confidence: summary.confidence,
-              canConfirmPeriod: canConfirmPeriod,
-              onOpenDailyLogger: () {
-                showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  backgroundColor: Colors.transparent,
-                  builder: (_) => DailyLoggerSheet(initialDateIso: _selectedDateIso),
-                );
-              },
-              onConfirmPeriodStart: () async {
-                await ref
-                    .read(periodDomainServiceProvider)
-                    .startPeriod(startDateIso: _selectedDateIso);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(_selectedDateIso)}.',
-                      ),
-                    ),
+          if (!useModalDetail)
+            Semantics(
+              liveRegion: true,
+              child: _SelectedDayDetailCard(
+                dateIso: _selectedDateIso,
+                status: selectedStatus,
+                confidence: summary.confidence,
+                canConfirmPeriod: canConfirmPeriod,
+                canOpenDailyLogger: !isFutureSelected,
+                confirmedPeriodStartIso: coveredPeriod?.fechaInicio,
+                confirmedPeriodEndIso: coveredPeriod?.fechaFin,
+                onEditPeriodDates: coveredPeriod == null
+                    ? null
+                    : () => _editPeriodDates(context, ref, coveredPeriod),
+                onOpenDailyLogger: () {
+                  showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    backgroundColor: Colors.transparent,
+                    builder: (_) => DailyLoggerSheet(initialDateIso: _selectedDateIso),
                   );
+                },
+                onConfirmPeriodStart: () async {
+                  await ref
+                      .read(periodDomainServiceProvider)
+                      .startPeriod(startDateIso: _selectedDateIso);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(_selectedDateIso)}.',
+                        ),
+                      ),
+                    );
+                  }
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Detalle del día como bottom sheet modal (UI-046): compacto o texto grande.
+  void _showSelectedDaySheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(LuaRadius.sheet)),
+      ),
+      isScrollControlled: true,
+      builder: (_) => _DayDetailSheet(dateIso: _selectedDateIso),
+    );
+  }
+}
+
+/// Editor real de inicio/fin del periodo confirmado (UI-044): cambia la fecha
+/// de inicio (nunca futura) y permite fijar o dejar abierto el fin.
+Future<void> _editPeriodDates(
+  BuildContext context,
+  WidgetRef ref,
+  PeriodosConfirmado period,
+) async {
+  var newStartIso = period.fechaInicio;
+  String? newEndIso = period.fechaFin;
+  final changed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDialog) => AlertDialog(
+        title: const Text('Editar fechas de periodo'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Ajusta las fechas reales de este periodo; ninguna puede ser futura.',
+              style: Theme.of(ctx).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final picked = await showDatePicker(
+                  context: ctx,
+                  initialDate: LocalDateUtil.parseUtc(newStartIso),
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime.now(),
+                  locale: const Locale('es'),
+                  helpText: 'Fecha de inicio',
+                );
+                if (picked != null) {
+                  setDialog(() => newStartIso = LocalDateUtil.toIso(picked));
                 }
               },
+              icon: const Icon(Icons.event_rounded),
+              label: Text('Inicio: ${LocalDateUtil.formatShortEs(newStartIso)}'),
             ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final picked = await showDatePicker(
+                  context: ctx,
+                  initialDate: newEndIso == null
+                      ? DateTime.now()
+                      : LocalDateUtil.parseUtc(newEndIso!),
+                  firstDate: LocalDateUtil.parseUtc(newStartIso),
+                  lastDate: DateTime.now(),
+                  locale: const Locale('es'),
+                  helpText: 'Fecha de fin',
+                );
+                if (picked != null) {
+                  setDialog(() => newEndIso = LocalDateUtil.toIso(picked));
+                }
+              },
+              icon: const Icon(Icons.event_available_rounded),
+              label: Text(
+                newEndIso == null
+                    ? 'Fin: periodo abierto'
+                    : 'Fin: ${LocalDateUtil.formatShortEs(newEndIso!)}',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: () => setDialog(() => newEndIso = null),
+              icon: const Icon(Icons.lock_open_rounded),
+              label: const Text('Dejar el periodo abierto'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Guardar fechas'),
           ),
         ],
+      ),
+    ),
+  );
+  if (changed != true || !context.mounted) return;
+  await ref.read(periodDomainServiceProvider).updatePeriodDates(
+        periodId: period.idPeriodo,
+        startDateIso: newStartIso,
+        endDateIso: newEndIso,
+      );
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Fechas de periodo actualizadas.')),
+    );
+  }
+}
+
+/// Detalle del día como bottom sheet modal (UI-046) para compacto/texto grande:
+/// recalcula el estado de la fecha elegida con el mismo motor de la pantalla.
+class _DayDetailSheet extends ConsumerWidget {
+  const _DayDetailSheet({required this.dateIso});
+
+  final String dateIso;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final engine = ref.watch(cycleEngineProvider);
+    final input = ref.watch(cycleEngineInputProvider);
+    final summary = ref.watch(cycleAnalysisProvider);
+    final todayIso = ref.watch(todayIsoProvider);
+    final periodRows =
+        ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
+
+    final sortedPeriods = [...input.periods]
+      ..sort((a, b) => LocalDateUtil.compare(a.startDateIso, b.startDateIso));
+    final status = engine.evaluateDate(
+      dateIso: dateIso,
+      input: input,
+      sortedPeriods: sortedPeriods,
+      projectedCycles: summary.projectedCycles,
+      estimatedCycleLength: summary.estimatedCycleLength,
+      estimatedPeriodLength: summary.estimatedPeriodLength,
+      effectiveLuteal: summary.effectiveLutealLength,
+      postHormonalActive: summary.postHormonalCalibrationActive,
+    );
+
+    final isFutureSelected = LocalDateUtil.compare(dateIso, todayIso) > 0;
+    final canConfirmPeriod = !isFutureSelected &&
+        input.goalMode != UserGoalMode.embarazo &&
+        input.goalMode != UserGoalMode.posparto;
+    final covering = periodRows
+        .where((p) =>
+            LocalDateUtil.compare(dateIso, p.fechaInicio) >= 0 &&
+            (p.fechaFin == null ||
+                LocalDateUtil.compare(dateIso, p.fechaFin!) <= 0))
+        .toList();
+    final coveredPeriod = covering.isNotEmpty ? covering.last : null;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: _SelectedDayDetailCard(
+        dateIso: dateIso,
+        status: status,
+        confidence: summary.confidence,
+        canConfirmPeriod: canConfirmPeriod,
+        canOpenDailyLogger: !isFutureSelected,
+        confirmedPeriodStartIso: coveredPeriod?.fechaInicio,
+        confirmedPeriodEndIso: coveredPeriod?.fechaFin,
+        onEditPeriodDates: coveredPeriod == null
+            ? null
+            : () => _editPeriodDates(context, ref, coveredPeriod),
+        onOpenDailyLogger: () {
+          showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            backgroundColor: Colors.transparent,
+            builder: (_) => DailyLoggerSheet(initialDateIso: dateIso),
+          );
+        },
+        onConfirmPeriodStart: () async {
+          await ref
+              .read(periodDomainServiceProvider)
+              .startPeriod(startDateIso: dateIso);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(dateIso)}.',
+                ),
+              ),
+            );
+          }
+        },
       ),
     );
   }
@@ -273,6 +535,7 @@ class _AnnualCalendarGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final todayIso = LocalDateUtil.todayIso();
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
       itemCount: 12,
@@ -310,6 +573,8 @@ class _AnnualCalendarGrid extends StatelessWidget {
                         final day = dIdx + 1;
                         final iso = LocalDateUtil.toIso(DateTime(year, month, day));
                         final st = evaluateDate(iso);
+                        // Resalta hoy en la vista anual (PLAN.md §5.5).
+                        final isTodayCell = iso == todayIso;
                         // Contraste WCAG AA (UI-040): el texto blanco solo se
                         // usa sobre rellenos accesibles (>= 4.5:1); los rellenos
                         // decorativos se reservan a fondos claros con texto
@@ -339,12 +604,19 @@ class _AnnualCalendarGrid extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: dotColor,
                             shape: BoxShape.circle,
-                            border: dotBorder,
+                            border: dotBorder ??
+                                (isTodayCell
+                                    ? Border.all(
+                                        color: theme.colorScheme.primary,
+                                        width: 1.5,
+                                      )
+                                    : null),
                           ),
                           child: Text(
                             '$day',
                             style: TextStyle(
                               fontSize: 9,
+                              fontWeight: isTodayCell ? FontWeight.w700 : FontWeight.w500,
                               color: dayTextColor,
                             ),
                           ),
@@ -392,6 +664,31 @@ class _LegendStrip extends StatelessWidget {
             icon: Icons.adjust_rounded,
             color: LuaColors.ovulation.accessibleText,
             label: 'Ovulación',
+          ),
+          const SizedBox(width: 8),
+          // Leyenda completa (UI-045): retraso, intimidad, flujo y anomalía.
+          _LegendChip(
+            icon: Icons.schedule_rounded,
+            color: LuaColors.pregnancyPostpartum.accessibleText,
+            label: 'Retraso',
+          ),
+          const SizedBox(width: 8),
+          _LegendChip(
+            icon: Icons.favorite_rounded,
+            color: LuaColors.menstrual.accessibleText,
+            label: 'Intimidad',
+          ),
+          const SizedBox(width: 8),
+          _LegendChip(
+            icon: Icons.star_rounded,
+            color: LuaColors.fertile.accessibleText,
+            label: 'Flujo fértil',
+          ),
+          const SizedBox(width: 8),
+          _LegendChip(
+            icon: Icons.circle,
+            color: LuaColors.pregnancyPostpartum.accessibleText,
+            label: 'Anomalía',
           ),
         ],
       ),
@@ -521,8 +818,14 @@ class _MonthBlock extends StatelessWidget {
                 final isToday = iso == todayIso;
 
                 final hasIntimacy = intimacyEvents.any((e) => e.fecha == iso);
-                final hasProtected = intimacyEvents
-                    .any((e) => e.fecha == iso && e.tipoProteccion == 'barrera');
+                // Protección heredada del perfil también cuenta como protegida
+                // (UI-042): se muestra con escudo, no como no protegida.
+                final hasProtected = intimacyEvents.any(
+                  (e) =>
+                      e.fecha == iso &&
+                      (e.tipoProteccion == 'barrera' ||
+                          e.tipoProteccion == 'heredada_perfil'),
+                );
                 final hasFertileFluid = fluids.any(
                   (f) =>
                       f.fecha == iso &&
@@ -533,6 +836,7 @@ class _MonthBlock extends StatelessWidget {
 
                 return _CalendarDayCell(
                   dayNumber: dayNum,
+                  monthLabel: '${_monthNames[monthStart.month - 1]} ${monthStart.year}',
                   status: status,
                   isSelected: isSelected,
                   isToday: isToday,
@@ -554,6 +858,7 @@ class _MonthBlock extends StatelessWidget {
 class _CalendarDayCell extends StatelessWidget {
   const _CalendarDayCell({
     required this.dayNumber,
+    required this.monthLabel,
     required this.status,
     required this.isSelected,
     required this.isToday,
@@ -565,6 +870,9 @@ class _CalendarDayCell extends StatelessWidget {
   });
 
   final int dayNumber;
+
+  /// "Diciembre 2026": completa la fecha en la semántica de la celda (UI-041).
+  final String monthLabel;
   final DayCycleStatus status;
   final bool isSelected;
   final bool isToday;
@@ -573,6 +881,34 @@ class _CalendarDayCell extends StatelessWidget {
   final bool hasFertileFluid;
   final bool hasAnomaly;
   final VoidCallback onTap;
+
+  String get _kindLabel => switch (status.kind) {
+        CycleDayKind.confirmedPeriod => 'periodo confirmado',
+        CycleDayKind.estimatedPeriod => 'periodo estimado',
+        CycleDayKind.fertileWindow => 'ventana fértil',
+        CycleDayKind.estimatedOvulation => 'ovulación estimada',
+        CycleDayKind.delay => 'día de retraso',
+        CycleDayKind.hormonalActive => 'método hormonal activo',
+        CycleDayKind.hormonalPause => 'semana de pausa hormonal',
+        CycleDayKind.pregnancy => 'embarazo en curso',
+        CycleDayKind.postpartum => 'posparto',
+        _ => 'sin estado especial',
+      };
+
+  /// Etiqueta semántica completa (UI-041): fecha, estado del ciclo, hoy,
+  /// selección y registros asociados; el día nunca depende solo del color.
+  String get _semanticLabel {
+    final buffer = StringBuffer('$dayNumber de $monthLabel, $_kindLabel');
+    if (isToday) buffer.write(', hoy');
+    if (isSelected) buffer.write(', seleccionado');
+    if (hasIntimacy) {
+      buffer.write(
+          hasProtectedIntimacy ? ', intimidad protegida' : ', intimidad sin protección');
+    }
+    if (hasFertileFluid) buffer.write(', flujo fértil registrado');
+    if (hasAnomaly) buffer.write(', anomalía registrada');
+    return buffer.toString();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -624,7 +960,13 @@ class _CalendarDayCell extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
-      child: Container(
+      child: Semantics(
+        // UI-041: la celda se anuncia con fecha completa, estado, hoy,
+        // selección y registros; el número del día queda oculto como texto.
+        label: _semanticLabel,
+        selected: isSelected,
+        excludeSemantics: true,
+        child: Container(
         decoration: BoxDecoration(
           color: fill,
           borderRadius: BorderRadius.circular(12),
@@ -687,7 +1029,8 @@ class _CalendarDayCell extends StatelessWidget {
                   ],
                 ),
               ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -700,20 +1043,34 @@ class _SelectedDayDetailCard extends StatelessWidget {
     required this.status,
     required this.confidence,
     required this.canConfirmPeriod,
+    required this.canOpenDailyLogger,
     required this.onOpenDailyLogger,
     required this.onConfirmPeriodStart,
+    this.confirmedPeriodStartIso,
+    this.confirmedPeriodEndIso,
+    this.onEditPeriodDates,
   });
 
   final String dateIso;
   final DayCycleStatus status;
   final ConfidenceLevel confidence;
   final bool canConfirmPeriod;
+
+  /// Falso para fechas futuras (UI-043): no se registran síntomas ni intimidad.
+  final bool canOpenDailyLogger;
   final VoidCallback onOpenDailyLogger;
   final VoidCallback onConfirmPeriodStart;
+
+  /// Inicio del periodo confirmado que cubre esta fecha (UI-044): muestra
+  /// "Periodo confirmado" y ofrece editar fechas en vez de un nuevo inicio.
+  final String? confirmedPeriodStartIso;
+  final String? confirmedPeriodEndIso;
+  final VoidCallback? onEditPeriodDates;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isFuture = !canOpenDailyLogger;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
       decoration: BoxDecoration(
@@ -734,10 +1091,35 @@ class _SelectedDayDetailCard extends StatelessWidget {
             Text(status.primaryTitle, style: theme.textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(status.subtitle, style: theme.textTheme.bodyMedium),
-            if (status.probabilityLabel != PregnancyProbabilityLabel.oculta) ...[
+            if (confirmedPeriodStartIso != null) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(
+                    Icons.task_alt_rounded,
+                    size: 16,
+                    color: LuaColors.fertile.accessibleText,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      confirmedPeriodEndIso == null
+                          ? 'Periodo confirmado desde ${LocalDateUtil.formatShortEs(confirmedPeriodStartIso!)}'
+                          : 'Periodo confirmado del ${LocalDateUtil.formatShortEs(confirmedPeriodStartIso!)} '
+                              'al ${LocalDateUtil.formatShortEs(confirmedPeriodEndIso!)}',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: LuaColors.fertile.accessibleText,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ] else if (status.probabilityLabel !=
+                PregnancyProbabilityLabel.oculta) ...[
               const SizedBox(height: 6),
               Text(
-                'Probabilidad de embarazo: ${status.probabilityLabel.displayEs} · ${confidence.displayEs}',
+                'Fertilidad estimada: ${status.probabilityLabel.displayEs.toLowerCase()} · ${confidence.displayEs}',
                 style: theme.textTheme.labelLarge?.copyWith(
                   color: theme.colorScheme.primary,
                 ),
@@ -749,11 +1131,19 @@ class _SelectedDayDetailCard extends StatelessWidget {
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: onOpenDailyLogger,
+                  // Fechas futuras (UI-043): el registro queda deshabilitado con
+                  // explicación visible, nunca en silencio.
+                  onPressed: canOpenDailyLogger ? onOpenDailyLogger : null,
                   icon: const Icon(Icons.edit_note_rounded, size: 18),
                   label: const Text('Registrar día'),
                 ),
-                if (canConfirmPeriod)
+                if (confirmedPeriodStartIso != null && onEditPeriodDates != null)
+                  FilledButton.tonalIcon(
+                    onPressed: onEditPeriodDates,
+                    icon: const Icon(Icons.edit_calendar_rounded, size: 18),
+                    label: const Text('Editar fechas de periodo'),
+                  )
+                else if (canConfirmPeriod)
                   FilledButton.tonalIcon(
                     onPressed: onConfirmPeriodStart,
                     icon: const Icon(Icons.water_drop_rounded, size: 18),
@@ -761,6 +1151,16 @@ class _SelectedDayDetailCard extends StatelessWidget {
                   ),
               ],
             ),
+            if (isFuture)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'No se pueden registrar síntomas o intimidad en fechas futuras.',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: LuaColors.pregnancyPostpartum.accessibleText,
+                  ),
+                ),
+              ),
           ],
         ),
       ),

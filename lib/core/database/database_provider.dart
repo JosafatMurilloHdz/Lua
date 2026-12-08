@@ -349,6 +349,34 @@ class PeriodDomainService {
     );
   }
 
+  /// Edita las fechas reales de un periodo confirmado (UI-044): el inicio
+  /// nunca puede ser futuro y el fin, si existe, nunca puede ser anterior al
+  /// inicio. `endDateIso == null` deja el periodo abierto. El resto de los
+  /// periodos no se toca.
+  Future<void> updatePeriodDates({
+    required int periodId,
+    required String startDateIso,
+    String? endDateIso,
+  }) async {
+    final todayIso = LocalDateUtil.todayIso();
+    final safeStart =
+        LocalDateUtil.compare(startDateIso, todayIso) > 0 ? todayIso : startDateIso;
+    String? safeEnd = endDateIso;
+    if (safeEnd != null && LocalDateUtil.compare(safeEnd, safeStart) < 0) {
+      safeEnd = safeStart;
+    }
+    final nowUtc = DateTime.now().toUtc().toIso8601String();
+    await (_db.update(_db.periodosConfirmados)
+          ..where((t) => t.idPeriodo.equals(periodId)))
+        .write(
+      PeriodosConfirmadosCompanion(
+        fechaInicio: Value(safeStart),
+        fechaFin: Value(safeEnd),
+        actualizadoEn: Value(nowUtc),
+      ),
+    );
+  }
+
   /// Registra sangrado diario o manchado (spotting) respetando la separación clínica.
   Future<void> logDailyBleeding({
     required String dateIso,
