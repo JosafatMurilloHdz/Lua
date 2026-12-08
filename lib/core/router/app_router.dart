@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ui/lua_component_catalog.dart';
 import '../../features/body_guide/body_guide_screen.dart';
 import '../../features/calendar/calendar_screen.dart';
 import '../../features/daily_logger/daily_logger_sheet.dart';
@@ -46,6 +47,12 @@ GoRouter buildLuaRouter({required ValueListenable<bool> onboardingCompleted}) {
         builder: (context, state) => OnboardingScreen(
           finishOpensLogger: state.uri.queryParameters['openLogger'] == '1',
         ),
+      ),
+      // Catálogo de componentes (PLAN.md Fase 0): revisión visual en claro y
+      // oscuro de la biblioteca compartida. Fuera de la navegación inferior.
+      GoRoute(
+        path: '/catalogo',
+        builder: (context, state) => const LuaComponentCatalogScreen(),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
