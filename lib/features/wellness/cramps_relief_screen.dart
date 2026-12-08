@@ -1,23 +1,35 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_alert_card.dart';
 
-/// Modo de Alivio Rápido para Cólicos y SPM (PLAN_MAESTRO_LUA.md §5):
-/// - Guía animada de respiración diafragmática 4-7-8
+/// Modo de Alivio Rápido para Cólicos y SPM (PLAN.md §5.11):
+/// - Guía animada de respiración diafragmática 4-7-8 que se pausa en
+///   segundo plano y se reanuda solo con acción explícita (UI-068)
+/// - Anuncia cambios de fase al lector de pantalla, no cada segundo (UI-069)
 /// - Tres posturas ilustradas de estiramiento pélvico suave
-/// - Consejos prácticos de calor local
-class CrampsReliefScreen extends StatefulWidget {
+/// - Consejos prácticos de calor local y nota de seguridad
+class CrampsReliefScreen extends ConsumerStatefulWidget {
   const CrampsReliefScreen({super.key});
 
   @override
-  State<CrampsReliefScreen> createState() => _CrampsReliefScreenState();
+  ConsumerState<CrampsReliefScreen> createState() => _CrampsReliefScreenState();
 }
 
-class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
+class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
+    with WidgetsBindingObserver {
   bool _running = false;
+
+  /// Pausada al pasar la app a segundo plano (UI-068): se reanuda solo con
+  /// acción explícita, nunca sola.
+  bool _paused = false;
   int _phaseIndex = 0; // 0 = Inhala 4s, 1 = Sostén 7s, 2 = Exhala 8s
   int _secondsLeft = 4;
   Timer? _timer;
@@ -28,46 +40,88 @@ class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
     ('Exhala lento por la boca', 8, 0.58, Color(0xFFFF6B81)),
   ];
 
-  void _toggleBreathing() {
-    if (_running) {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  /// UI-068: al pasar a segundo plano la guía se pausa donde iba. Reanudar
+  /// exige un toque explícito de la usuaria.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final hidden = state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden;
+    if (hidden && _running && !_paused) {
       _timer?.cancel();
-      setState(() {
-        _running = false;
-        _phaseIndex = 0;
-        _secondsLeft = _phases[0].$2;
-      });
-      return;
+      _timer = null;
+      if (mounted) setState(() => _paused = true);
     }
+  }
 
-    setState(() {
-      _running = true;
-      _phaseIndex = 0;
-      _secondsLeft = _phases[0].$2;
-    });
-
+  void _startTimer() {
+    _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
+      var phaseChanged = false;
       setState(() {
         if (_secondsLeft > 1) {
           _secondsLeft--;
         } else {
           _phaseIndex = (_phaseIndex + 1) % _phases.length;
           _secondsLeft = _phases[_phaseIndex].$2;
+          phaseChanged = true;
         }
       });
+      // Señal háptica opcional SOLO al cambiar de fase (UI-069).
+      if (phaseChanged) HapticFeedback.selectionClick();
     });
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
+  void _toggleBreathing() {
+    if (_running && !_paused) {
+      _timer?.cancel();
+      _timer = null;
+      setState(() {
+        _running = false;
+        _paused = false;
+        _phaseIndex = 0;
+        _secondsLeft = _phases[0].$2;
+      });
+      return;
+    }
+    if (_paused) {
+      // Reanudar es siempre explícito (UI-068).
+      setState(() => _paused = false);
+      _startTimer();
+      return;
+    }
+    setState(() {
+      _running = true;
+      _phaseIndex = 0;
+      _secondsLeft = _phases[0].$2;
+    });
+    _startTimer();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final phase = _phases[_phaseIndex];
+    // Movimiento reducido (PLAN.md §5.11): el pulso del círculo se suprime si
+    // la usuaria o el sistema lo piden; la guía numérica sigue funcionando.
+    final reduceMotion = LuaMotion.reducedMotionOf(
+      context,
+      ref.watch(userProfileProvider).valueOrNull?.animacionesReducidas ?? false,
+    );
 
     return Scaffold(
       appBar: AppBar(title: const Text('Alivio Rápido · Cólicos y SPM')),
@@ -92,7 +146,9 @@ class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
                     height: 170,
                     child: Center(
                       child: AnimatedContainer(
-                        duration: Duration(seconds: _running ? 1 : 0),
+                        duration: _running && !reduceMotion
+                            ? const Duration(seconds: 1)
+                            : Duration.zero,
                         curve: Curves.easeInOut,
                         width: _running ? 156 * phase.$3 : 116,
                         height: _running ? 156 * phase.$3 : 116,
@@ -112,16 +168,50 @@ class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Text(
-                    _running ? phase.$1 : 'Toca iniciar cuando estés cómoda',
-                    style: theme.textTheme.titleMedium,
-                    textAlign: TextAlign.center,
+                  // UI-069: el lector de pantalla anuncia los CAMBIOS de fase,
+                  // no cada segundo. El contador es texto visual separado.
+                  Semantics(
+                    liveRegion: true,
+                    label: _paused
+                        ? 'Guía pausada en ${phase.$1}'
+                        : (_running ? phase.$1 : 'Guía lista para iniciar'),
+                    child: Text(
+                      _paused
+                          ? 'Pausada · toca reanudar cuando quieras'
+                          : (_running
+                              ? phase.$1
+                              : 'Toca iniciar cuando estés cómoda'),
+                      style: theme.textTheme.titleMedium,
+                      textAlign: TextAlign.center,
+                    ),
                   ),
+                  if (_paused) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'La guía se pausó mientras Lúa estaba en segundo plano.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: _toggleBreathing,
-                    icon: Icon(_running ? Icons.stop_rounded : Icons.play_arrow_rounded),
-                    label: Text(_running ? 'Detener guía' : 'Iniciar respiración 4-7-8'),
+                    icon: Icon(
+                      _paused
+                          ? Icons.play_arrow_rounded
+                          : (_running
+                              ? Icons.stop_rounded
+                              : Icons.play_arrow_rounded),
+                    ),
+                    label: Text(
+                      _paused
+                          ? 'Reanudar respiración'
+                          : (_running
+                              ? 'Detener guía'
+                              : 'Iniciar respiración 4-7-8'),
+                    ),
                   ),
                 ],
               ),
@@ -130,6 +220,13 @@ class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
           const SizedBox(height: 18),
           Text('Tres posturas suaves para relajar la pelvis',
               style: theme.textTheme.titleLarge),
+          const SizedBox(height: 4),
+          Text(
+            'Las ilustraciones son esquemáticas: sigue la descripción paso a paso y detente ante cualquier molestia.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
           const SizedBox(height: 10),
           _postureCard(
             theme,
@@ -188,6 +285,17 @@ class _CrampsReliefScreenState extends State<CrampsReliefScreen> {
                 ],
               ),
             ),
+          ),
+          const SizedBox(height: 12),
+          // Nota de seguridad (PLAN.md §5.11): el alivio nunca se presenta
+          // como sustituto de valoración médica.
+          const LuaAlertCard(
+            level: LuaAlertLevel.consultationSuggested,
+            title: 'Nota de seguridad',
+            body:
+                'Detente ante mareo, malestar o dolor intenso, y retoma solo cuando te sientas bien. '
+                'Si el dolor es intenso, persistente o distinto a lo habitual, acude a valoración médica: '
+                'esta guía es un complemento de alivio, no un diagnóstico.',
           ),
         ],
       ),

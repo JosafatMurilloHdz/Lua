@@ -55,15 +55,37 @@ class _FertilityNutritionScreenState extends State<FertilityNutritionScreen>
   }
 
   Future<void> _toggleCheck(String id) async {
+    final wasChecked = _checkedIds.contains(id);
+    // Actualización optimista: respuesta inmediata al toque...
     setState(() {
-      if (_checkedIds.contains(id)) {
+      if (wasChecked) {
         _checkedIds.remove(id);
       } else {
         _checkedIds.add(id);
       }
     });
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_prefKey, _checkedIds.toList());
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefKey, _checkedIds.toList());
+    } catch (_) {
+      // ...pero si falla el guardado, se revierte (UI-072): el checklist
+      // nunca queda desincronizado de lo realmente persistido.
+      if (!mounted) return;
+      setState(() {
+        if (wasChecked) {
+          _checkedIds.add(id);
+        } else {
+          _checkedIds.remove(id);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No se pudo guardar el checklist; se restauró tu selección.',
+          ),
+        ),
+      );
+    }
   }
 
   @override

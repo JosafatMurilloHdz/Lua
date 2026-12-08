@@ -72,9 +72,11 @@ class _ShareMoodCardDialogState extends ConsumerState<ShareMoodCardDialog> {
               spacing: 6,
               runSpacing: 6,
               children: [
+                // Presets completos (UI-071): sin recortes con puntos suspensivos;
+                // la Wrap acomoda el texto entero de cada sugerencia.
                 for (final p in _presets)
                   ActionChip(
-                    label: Text(p.length > 26 ? '${p.substring(0, 26)}…' : p),
+                    label: Text(p),
                     onPressed: () => setState(() => _messageCtrl.text = p),
                   ),
               ],
@@ -97,12 +99,22 @@ class _ShareMoodCardDialogState extends ConsumerState<ShareMoodCardDialog> {
               ? null
               : () async {
                   final lockSvc = ref.read(biometricLockServiceProvider);
+                  // Capturado ANTES de cerrar el diálogo: tras pop, el
+                  // contexto del diálogo ya no sirve para mostrar nada.
+                  final messenger = ScaffoldMessenger.of(context);
                   Navigator.pop(context);
                   lockSvc.markInternalOsIntentInProgress();
                   try {
                     await Share.share(msg);
                   } catch (_) {
-                    // Fallo no crítico en la hoja de compartir
+                    // Error visible (UI-071): nunca fallar en silencio.
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'No se pudo abrir la hoja de compartir. Intenta de nuevo.',
+                        ),
+                      ),
+                    );
                   } finally {
                     lockSvc.finishInternalOsIntent();
                   }
