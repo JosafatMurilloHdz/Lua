@@ -343,16 +343,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               hint: 'Ej. Sofi',
             ),
             const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: critical.background,
+            Material(
+              color: critical.background,
+              shape: RoundedRectangleBorder(
                 borderRadius: LuaRadius.alertCard,
-                border: Border.all(color: critical.border ?? critical.on),
+                side: BorderSide(color: critical.border ?? critical.on),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                   Row(
                     children: [
                       Icon(Icons.health_and_safety_rounded, color: critical.on),
@@ -391,6 +393,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     ),
                   ),
                 ],
+                ),
               ),
             ),
           ],

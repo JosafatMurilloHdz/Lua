@@ -148,36 +148,103 @@ void main() {
       );
       expect(alerts.any((a) => a.id == 'irregular_cycles_sop_thyroid'), isFalse);
     });
+
+    test('Suprime falsas alertas de irregularidad/amenorrea en modos hormonales, embarazo y posparto', () {
+      const periods = [
+        ConfirmedPeriodRecord(id: 1, startDateIso: '2025-10-01', endDateIso: '2025-10-05'),
+        ConfirmedPeriodRecord(id: 2, startDateIso: '2025-11-12', endDateIso: '2025-11-16'),
+        ConfirmedPeriodRecord(id: 3, startDateIso: '2025-12-25', endDateIso: '2025-12-29'),
+      ];
+      for (final mode in const [
+        UserGoalMode.hormonalConPausa,
+        UserGoalMode.hormonalContinuo,
+        UserGoalMode.hormonalLargaDuracion,
+        UserGoalMode.embarazo,
+        UserGoalMode.posparto,
+      ]) {
+        final alerts = detector.evaluate(
+          periods: periods,
+          symptoms: const [],
+          fluids: const [],
+          todayIso: '2026-04-15',
+          goalMode: mode,
+        );
+        expect(alerts.any((a) => a.id == 'irregular_cycles_sop_thyroid'), isFalse);
+        expect(alerts.any((a) => a.id == 'amenorrhea_over_90_days'), isFalse);
+      }
+    });
+
+    test('Detecta amenorrea (> 90 días sin periodo) en ciclo natural', () {
+      final alerts = detector.evaluate(
+        periods: const [
+          ConfirmedPeriodRecord(id: 1, startDateIso: '2025-12-01', endDateIso: '2025-12-05'),
+        ],
+        symptoms: const [],
+        fluids: const [],
+        todayIso: '2026-03-15',
+        goalMode: UserGoalMode.ciclo,
+      );
+      expect(
+        alerts.any(
+          (a) =>
+              a.id == 'irregular_cycles_sop_thyroid' &&
+              a.title.contains('90 días'),
+        ),
+        isTrue,
+      );
+    });
   });
 
   group('Informe Ginecológico en PDF 100 % offline (Dart puro)', () {
-    test('Genera un PDF válido en menos de 3 segundos para 6 y 12 meses', () async {
-      final periods = const [
+    test('Genera un PDF válido en menos de 3 segundos para 6 y 12 meses con alertas y alias sanitizado', () async {
+      const periods = [
         ConfirmedPeriodRecord(id: 1, startDateIso: '2026-01-01', endDateIso: '2026-01-05'),
         ConfirmedPeriodRecord(id: 2, startDateIso: '2026-01-29', endDateIso: '2026-02-02'),
         ConfirmedPeriodRecord(id: 3, startDateIso: '2026-02-26', endDateIso: '2026-03-02'),
       ];
       final analysis = CycleEngine().analyze(
-        CycleEngineInput(todayIso: '2026-03-10', periods: periods),
+        const CycleEngineInput(todayIso: '2026-03-10', periods: periods),
       );
       final service = GynecologicalPdfService();
 
+      const sampleAlerts = [
+        PreventiveHealthAlert(
+          id: 'test_alert',
+          title: 'Observación de prueba',
+          summary: 'Resumen preventivo de prueba.',
+          level: PreventiveAlertLevel.consultationSuggested,
+          questionsForDoctor: ['¿Conviene hacer estudios hormonales?'],
+        ),
+      ];
+
       final sw = Stopwatch()..start();
-      final pdfBytes = await service.buildReportPdfBytes(
+      final pdf6 = await service.buildReportPdfBytes(
         monthsRange: 6,
         todayIso: '2026-03-10',
         analysis: analysis,
         periods: periods,
         symptoms: const [
           SymptomFactInput(dateIso: '2026-02-27', code: 'colicos', category: 'fisico', intensity: 6),
+          SymptomFactInput(dateIso: '2026-02-28', code: 'feliz', category: 'emocional', intensity: 9),
         ],
+        alerts: sampleAlerts,
+        userAlias: 'Sofía 🌸',
+      );
+      final pdf12 = await service.buildReportPdfBytes(
+        monthsRange: 12,
+        todayIso: '2026-03-10',
+        analysis: analysis,
+        periods: periods,
+        symptoms: const [],
         alerts: const [],
         userAlias: 'Sofía',
       );
       sw.stop();
 
-      expect(pdfBytes.length, greaterThan(1000));
-      expect(ascii.decode(pdfBytes.sublist(0, 5)), '%PDF-');
+      expect(pdf6.length, greaterThan(1000));
+      expect(ascii.decode(pdf6.sublist(0, 5)), '%PDF-');
+      expect(pdf12.length, greaterThan(1000));
+      expect(ascii.decode(pdf12.sublist(0, 5)), '%PDF-');
       expect(sw.elapsedMilliseconds, lessThan(3000));
     });
   });

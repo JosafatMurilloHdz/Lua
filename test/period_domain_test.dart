@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lua_ciclo/core/constants/app_config.dart';
 import 'package:lua_ciclo/core/database/app_database.dart';
 import 'package:lua_ciclo/core/database/database_provider.dart';
+import 'package:lua_ciclo/features/cloud_sync/backup_payload_service.dart';
 
 /// Pruebas del dominio de periodos (PLAN.md Fase 6): reconciliación de
 /// onboarding con historial real (nunca reenvía a una usuaria con datos) y
@@ -199,6 +200,57 @@ void main() {
       );
       final periods = await db.select(db.periodosConfirmados).get();
       expect(periods, isEmpty);
+    });
+
+    test('sangrado prolongado (día 12 de periodo abierto) no divide en un segundo periodo', () async {
+      final today = LocalDateUtil.todayIso();
+      final day1 = LocalDateUtil.addDays(today, -11);
+      await domain.startPeriod(startDateIso: day1);
+
+      await domain.logDailyBleeding(
+        dateIso: today,
+        intensity: 3,
+        isSpotting: false,
+        bleedingType: 'rojo_brillante',
+        startPeriodIfFlow: true,
+      );
+      final periods = await db.select(db.periodosConfirmados).get();
+      expect(periods, hasLength(1));
+      expect(periods.first.fechaInicio, day1);
+    });
+  });
+
+  group('BackupPayloadService — exportación e importación completa', () {
+    test('export -> wipe -> import conserva periodos, síntomas y reconcilia onboarding', () async {
+      final today = LocalDateUtil.todayIso();
+      final start = LocalDateUtil.addDays(today, -4);
+      await domain.startPeriod(startDateIso: start, endDateIso: today);
+      await db.into(db.sintomasYAnomalias).insert(
+            SintomasYAnomaliasCompanion.insert(
+              fecha: today,
+              codigoSintoma: 'colicos',
+              categoria: 'fisico',
+              intensidad1A10: const Value(6),
+            ),
+          );
+
+      final backupSvc = BackupPayloadService(db);
+      final exported = await backupSvc.exportLogicalPayload();
+      expect(exported['app_schema_version'], 2);
+
+      await db.wipeAllUserData();
+      expect(await db.select(db.periodosConfirmados).get(), isEmpty);
+
+      await backupSvc.importLogicalPayload(exported);
+      final restoredPeriods = await db.select(db.periodosConfirmados).get();
+      final restoredSymptoms = await db.select(db.sintomasYAnomalias).get();
+      final restoredProfile = await db.ensureDefaultProfile();
+
+      expect(restoredPeriods, hasLength(1));
+      expect(restoredPeriods.first.fechaInicio, start);
+      expect(restoredSymptoms, hasLength(1));
+      expect(restoredSymptoms.first.codigoSintoma, 'colicos');
+      expect(restoredProfile.onboardingCompletado, isTrue);
     });
   });
 }

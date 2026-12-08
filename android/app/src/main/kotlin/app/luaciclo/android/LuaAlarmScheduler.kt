@@ -66,11 +66,12 @@ object LuaAlarmScheduler {
     fun scheduleSingleAlarm(context: Context, obj: JSONObject) {
         val id = obj.optInt("id", 0)
         if (id <= 0) return
-        val hour = obj.optInt("hour", 21)
-        val minute = obj.optInt("minute", 0)
+        val hour = obj.optInt("hour", 21).coerceIn(0, 23)
+        val minute = obj.optInt("minute", 0).coerceIn(0, 59)
         val title = obj.optString("title", "Lúa")
         val body = obj.optString("body", "Lúa: tienes una nota nueva")
-        val triggerAtMillis = computeNextTriggerMillis(hour, minute)
+        val daysOfWeek = obj.optString("daysOfWeek", "1,2,3,4,5,6,7")
+        val triggerAtMillis = computeNextTriggerMillis(hour, minute, daysOfWeek)
 
         val intent = Intent(context, LuaAlarmReceiver::class.java).apply {
             action = "app.luaciclo.android.ACTION_FIRE_REMINDER"
@@ -79,6 +80,7 @@ object LuaAlarmScheduler {
             putExtra("alarm_body", body)
             putExtra("alarm_hour", hour)
             putExtra("alarm_minute", minute)
+            putExtra("alarm_days", daysOfWeek)
         }
 
         val pendingIntent = PendingIntent.getBroadcast(
@@ -119,21 +121,25 @@ object LuaAlarmScheduler {
         }
     }
 
-    fun isAlarmActive(context: Context, id: Int): Boolean {
+    fun getStoredActiveAlarm(context: Context, id: Int): JSONObject? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_ALARMS_JSON, "[]") ?: "[]"
         val arr = try {
             JSONArray(raw)
         } catch (_: Exception) {
-            return false
+            return null
         }
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            if (obj.optInt("id", 0) == id) {
-                return obj.optBoolean("active", false)
+            if (obj.optInt("id", 0) == id && obj.optBoolean("active", false)) {
+                return obj
             }
         }
-        return false
+        return null
+    }
+
+    fun isAlarmActive(context: Context, id: Int): Boolean {
+        return getStoredActiveAlarm(context, id) != null
     }
 
     fun cancelAllFromJson(context: Context, raw: String) {
@@ -163,7 +169,27 @@ object LuaAlarmScheduler {
         }
     }
 
-    private fun computeNextTriggerMillis(hour: Int, minute: Int): Long {
+    private fun parseAllowedIsoDays(daysOfWeek: String): Set<Int> {
+        val parsed = daysOfWeek
+            .split(",")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..7 }
+            .toSet()
+        return if (parsed.isEmpty()) setOf(1, 2, 3, 4, 5, 6, 7) else parsed
+    }
+
+    private fun calendarToIsoDayOfWeek(calendarDay: Int): Int = when (calendarDay) {
+        Calendar.MONDAY -> 1
+        Calendar.TUESDAY -> 2
+        Calendar.WEDNESDAY -> 3
+        Calendar.THURSDAY -> 4
+        Calendar.FRIDAY -> 5
+        Calendar.SATURDAY -> 6
+        else -> 7
+    }
+
+    private fun computeNextTriggerMillis(hour: Int, minute: Int, daysOfWeek: String): Long {
+        val allowedDays = parseAllowedIsoDays(daysOfWeek)
         val now = Calendar.getInstance()
         val target = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, hour)
@@ -173,6 +199,11 @@ object LuaAlarmScheduler {
         }
         if (target.timeInMillis <= now.timeInMillis + 60_000L) {
             target.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        var guard = 0
+        while (!allowedDays.contains(calendarToIsoDayOfWeek(target.get(Calendar.DAY_OF_WEEK))) && guard < 8) {
+            target.add(Calendar.DAY_OF_YEAR, 1)
+            guard++
         }
         return target.timeInMillis
     }

@@ -10,19 +10,16 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 
 /**
  * Recibe las alarmas programadas, muestra una notificación discreta en pantalla bloqueada
- * y reprograma automáticamente la ocurrencia del día siguiente.
+ * y reprograma automáticamente la siguiente ocurrencia respetando los días configurados.
  */
 class LuaAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getIntExtra("alarm_id", 1001)
         val title = intent.getStringExtra("alarm_title") ?: "Lúa"
         val body = intent.getStringExtra("alarm_body") ?: "Lúa: tienes una nota nueva"
-        val hour = intent.getIntExtra("alarm_hour", 21)
-        val minute = intent.getIntExtra("alarm_minute", 0)
 
         LuaAlarmScheduler.ensureNotificationChannel(context)
 
@@ -47,7 +44,7 @@ class LuaAlarmReceiver : BroadcastReceiver() {
 
         if (hasPostPermission) {
             val notification = NotificationCompat.Builder(context, LuaAlarmScheduler.CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_lua)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -59,17 +56,10 @@ class LuaAlarmReceiver : BroadcastReceiver() {
             NotificationManagerCompat.from(context).notify(id, notification)
         }
 
-        // Reprogramar para el siguiente día únicamente si el recordatorio sigue activo
-        if (LuaAlarmScheduler.isAlarmActive(context, id)) {
-            val nextObj = JSONObject().apply {
-                put("id", id)
-                put("title", title)
-                put("body", body)
-                put("hour", hour)
-                put("minute", minute)
-                put("active", true)
-            }
-            LuaAlarmScheduler.scheduleSingleAlarm(context, nextObj)
+        // Reprogramar usando la definición más reciente almacenada (respetando días/hora/texto actualizados)
+        val latestStored = LuaAlarmScheduler.getStoredActiveAlarm(context, id)
+        if (latestStored != null) {
+            LuaAlarmScheduler.scheduleSingleAlarm(context, latestStored)
         }
     }
 }

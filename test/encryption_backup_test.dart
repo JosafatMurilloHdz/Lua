@@ -388,7 +388,7 @@ void main() {
       );
       final map = jsonDecode(utf8.decode(encrypted)) as Map<String, dynamic>;
       final blockA = map['header']['wrapped_dek_password'] as Map<String, dynamic>;
-      blockA['nonce_b64'] = base64Encode([1, 2, 3]); // nonce inválido (< 12 bytes)
+      blockA['nonce'] = base64Encode([1, 2, 3]); // nonce inválido (< 12 bytes)
       final tampered = Uint8List.fromList(utf8.encode(jsonEncode(map)));
 
       await expectLater(
@@ -443,12 +443,35 @@ void main() {
       );
     });
 
-    test('Rechaza descarga OTA si falta SHA-256 o tiene formato inválido', () async {
+    test('Solo permite descargas HTTPS desde dominios oficiales de GitHub', () {
+      expect(
+        GithubUpdaterService.isAllowedDownloadUrl(
+          'https://github.com/JosafatMurilloHdz/Lua/releases/download/v1.1.0/app.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        GithubUpdaterService.isAllowedDownloadUrl(
+          'https://objects.githubusercontent.com/github-production-release-asset/app.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        GithubUpdaterService.isAllowedDownloadUrl('http://github.com/app.apk'),
+        isFalse,
+      );
+      expect(
+        GithubUpdaterService.isAllowedDownloadUrl('https://evil.example.com/app.apk'),
+        isFalse,
+      );
+    });
+
+    test('Rechaza descarga OTA si falta SHA-256 o el origen no es GitHub con OtaSecurityException', () async {
       final updater = GithubUpdaterService();
       const missingHashRelease = ReleaseUpdateInfo(
         version: '1.1.0',
         versionCode: 6,
-        apkUrl: 'https://example.com/app.apk',
+        apkUrl: 'https://github.com/JosafatMurilloHdz/Lua/releases/download/v1.1.0/app.apk',
         sizeMb: 20.0,
         sha256: '',
         changelog: 'Test',
@@ -459,7 +482,24 @@ void main() {
           release: missingHashRelease,
           onProgress: (_) {},
         ),
-        throwsException,
+        throwsA(isA<OtaSecurityException>()),
+      );
+
+      final untrustedHostRelease = ReleaseUpdateInfo(
+        version: '1.1.0',
+        versionCode: 6,
+        apkUrl: 'https://example.com/app.apk',
+        sizeMb: 20.0,
+        sha256: 'a' * 64,
+        changelog: 'Test',
+        publishedAt: '2026-12-07T00:00:00Z',
+      );
+      await expectLater(
+        updater.downloadAndVerifyApk(
+          release: untrustedHostRelease,
+          onProgress: (_) {},
+        ),
+        throwsA(isA<OtaSecurityException>()),
       );
     });
   });
