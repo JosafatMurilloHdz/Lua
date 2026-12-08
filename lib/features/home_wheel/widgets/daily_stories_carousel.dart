@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../body_guide/knowledge_base_repository.dart';
 import '../../cycle_engine/models/cycle_models.dart';
+import '../../wellness/cramps_relief_screen.dart';
 
 /// Carrusel horizontal de historias diarias ilustradas (*Stories*, v2.0)
 /// que se ordenan automáticamente según la fase del ciclo y los síntomas recientes.
@@ -199,6 +200,28 @@ class _StoryViewerDialogState extends State<_StoryViewerDialog> {
             Text(slide.title, style: theme.textTheme.titleLarge),
             const SizedBox(height: 10),
             Text(slide.body, style: theme.textTheme.bodyLarge),
+            // CTA contextual (UI-036): en el último slide de la historia de
+            // cólicos se ofrece pasar directamente al modo alivio guiado.
+            if (_index + 1 == widget.story.slides.length &&
+                widget.story.triggerSymptom == 'colicos') ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    final navigator = Navigator.of(context);
+                    navigator.pop();
+                    navigator.push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const CrampsReliefScreen(),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.self_improvement_rounded, size: 20),
+                  label: const Text('Alivio guiado para cólicos'),
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
