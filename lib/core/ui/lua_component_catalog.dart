@@ -66,14 +66,14 @@ class LuaComponentCatalogScreen extends StatelessWidget {
                 selected: true,
                 onToggle: () {},
                 icon: Icons.water_drop_rounded,
-                selectedColor: LuaColors.menstrual.accessibleText,
+                selectedColor: LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual).accessibleText,
               ),
               LuaChip(
                 label: 'Fértil',
                 selected: false,
                 onToggle: () {},
                 icon: Icons.auto_awesome_rounded,
-                selectedColor: LuaColors.fertile.accessibleText,
+                selectedColor: LuaTokens.phaseOf(bright, LuaVisualPhase.fertile).accessibleText,
               ),
               LuaChip(
                 label: 'Deshabilitado',

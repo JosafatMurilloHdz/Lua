@@ -105,7 +105,7 @@ class LuaButton extends StatelessWidget {
       case LuaButtonVariant.text:
         loadingColor = theme.colorScheme.primary;
       case LuaButtonVariant.tonal:
-        loadingColor = theme.colorScheme.onSecondaryContainer;
+        loadingColor = theme.colorScheme.onPrimaryContainer;
       case LuaButtonVariant.destructive:
         loadingColor = critical.on;
     }
@@ -139,6 +139,12 @@ class LuaButton extends StatelessWidget {
         button = FilledButton(
           onPressed: effectiveOnPressed,
           style: FilledButton.styleFrom(
+            disabledBackgroundColor: loading
+                ? theme.colorScheme.primary.withValues(alpha: 0.85)
+                : null,
+            disabledForegroundColor: loading
+                ? theme.colorScheme.onPrimary
+                : null,
             minimumSize: const Size(48, 52),
             padding: const EdgeInsets.symmetric(horizontal: LuaSpacing.xl),
             shape: RoundedRectangleBorder(borderRadius: LuaRadius.button),
@@ -151,6 +157,7 @@ class LuaButton extends StatelessWidget {
         button = OutlinedButton(
           onPressed: effectiveOnPressed,
           style: OutlinedButton.styleFrom(
+            disabledForegroundColor: loading ? theme.colorScheme.primary : null,
             minimumSize: const Size(48, 48),
             padding: const EdgeInsets.symmetric(horizontal: LuaSpacing.xl),
             shape: RoundedRectangleBorder(borderRadius: LuaRadius.button),
@@ -163,6 +170,14 @@ class LuaButton extends StatelessWidget {
         button = FilledButton.tonal(
           onPressed: effectiveOnPressed,
           style: FilledButton.styleFrom(
+            backgroundColor: theme.colorScheme.primaryContainer,
+            foregroundColor: theme.colorScheme.onPrimaryContainer,
+            disabledBackgroundColor: loading
+                ? theme.colorScheme.primaryContainer.withValues(alpha: 0.85)
+                : null,
+            disabledForegroundColor: loading
+                ? theme.colorScheme.onPrimaryContainer
+                : null,
             minimumSize: const Size(48, 48),
             padding: const EdgeInsets.symmetric(horizontal: LuaSpacing.lg),
             shape: RoundedRectangleBorder(borderRadius: LuaRadius.button),
@@ -175,6 +190,7 @@ class LuaButton extends StatelessWidget {
         button = TextButton(
           onPressed: effectiveOnPressed,
           style: TextButton.styleFrom(
+            disabledForegroundColor: loading ? theme.colorScheme.primary : null,
             minimumSize: const Size(48, 48),
             padding: const EdgeInsets.symmetric(horizontal: LuaSpacing.md),
             shape: RoundedRectangleBorder(borderRadius: LuaRadius.allOf(LuaRadius.sm)),
@@ -189,8 +205,12 @@ class LuaButton extends StatelessWidget {
           style: FilledButton.styleFrom(
             backgroundColor: critical.background,
             foregroundColor: critical.on,
-            disabledBackgroundColor: critical.background.withValues(alpha: 0.38),
-            disabledForegroundColor: critical.on.withValues(alpha: 0.38),
+            disabledBackgroundColor: loading
+                ? critical.background.withValues(alpha: 0.85)
+                : critical.background.withValues(alpha: 0.38),
+            disabledForegroundColor: loading
+                ? critical.on
+                : critical.on.withValues(alpha: 0.38),
             minimumSize: const Size(48, 48),
             padding: const EdgeInsets.symmetric(horizontal: LuaSpacing.xl),
             shape: RoundedRectangleBorder(borderRadius: LuaRadius.button),

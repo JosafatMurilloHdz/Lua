@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'lua_text_styles.dart';
+
 /// Fases visuales fisiológicas de Lúa con contraste WCAG AA (>= 4.5:1 en texto).
 enum LuaVisualPhase {
   menstrual,
@@ -168,17 +170,11 @@ class LuaTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: palette.accessibleText,
-          foregroundColor: Colors.white,
           minimumSize: const Size(48, 52),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          textStyle: const TextStyle(
-            fontFamily: headingFont,
-            fontWeight: FontWeight.w600,
-            fontSize: 15,
-          ),
+          textStyle: LuaTextStyles.labelLarge,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -189,6 +185,7 @@ class LuaTheme {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
+          textStyle: LuaTextStyles.labelLarge,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -268,32 +265,27 @@ class LuaTheme {
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: Color(0xFF3E374D), width: 1),
+          side: const BorderSide(color: Color(0xFF423B52), width: 1),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: LuaColors.darkCoralAccent,
-          foregroundColor: LuaColors.darkBackground,
           minimumSize: const Size(48, 52),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          textStyle: const TextStyle(
-            fontFamily: headingFont,
-            fontWeight: FontWeight.w700,
-            fontSize: 15,
-          ),
+          textStyle: LuaTextStyles.labelLarge,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: LuaColors.darkWarmText,
+          foregroundColor: primary,
           minimumSize: const Size(48, 48),
-          side: const BorderSide(color: Color(0xFF564D6B)),
+          side: BorderSide(color: primary.withValues(alpha: 0.7), width: 1.4),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
+          textStyle: LuaTextStyles.labelLarge,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -310,7 +302,7 @@ class LuaTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: LuaColors.darkCoralAccent, width: 1.8),
+          borderSide: BorderSide(color: primary, width: 1.8),
         ),
       ),
     );
@@ -328,63 +320,16 @@ class LuaTheme {
 
   static TextTheme _buildTextTheme(Color primary, Color secondary) {
     return TextTheme(
-      displaySmall: TextStyle(
-        fontFamily: headingFont,
-        fontWeight: FontWeight.w700,
-        fontSize: 32,
-        color: primary,
-        height: 1.15,
-      ),
-      headlineMedium: TextStyle(
-        fontFamily: headingFont,
-        fontWeight: FontWeight.w700,
-        fontSize: 24,
-        color: primary,
-      ),
-      headlineSmall: TextStyle(
-        fontFamily: headingFont,
-        fontWeight: FontWeight.w700,
-        fontSize: 20,
-        color: primary,
-      ),
-      titleLarge: TextStyle(
-        fontFamily: headingFont,
-        fontWeight: FontWeight.w600,
-        fontSize: 18,
-        color: primary,
-      ),
-      titleMedium: TextStyle(
-        fontFamily: headingFont,
-        fontWeight: FontWeight.w600,
-        fontSize: 16,
-        color: primary,
-      ),
-      bodyLarge: TextStyle(
-        fontFamily: bodyFont,
-        fontWeight: FontWeight.w400,
-        fontSize: 15,
-        color: primary,
-        height: 1.45,
-      ),
-      bodyMedium: TextStyle(
-        fontFamily: bodyFont,
-        fontWeight: FontWeight.w400,
-        fontSize: 14,
-        color: secondary,
-        height: 1.45,
-      ),
-      labelLarge: TextStyle(
-        fontFamily: bodyFont,
-        fontWeight: FontWeight.w600,
-        fontSize: 13,
-        color: primary,
-      ),
-      labelSmall: TextStyle(
-        fontFamily: bodyFont,
-        fontWeight: FontWeight.w500,
-        fontSize: 11,
-        color: secondary,
-      ),
+      displaySmall: LuaTextStyles.displayLarge.copyWith(color: primary),
+      headlineMedium: LuaTextStyles.headlineLarge.copyWith(color: primary),
+      headlineSmall: LuaTextStyles.headlineMedium.copyWith(color: primary),
+      titleLarge: LuaTextStyles.titleLarge.copyWith(color: primary),
+      titleMedium: LuaTextStyles.titleMedium.copyWith(color: primary),
+      bodyLarge: LuaTextStyles.bodyLarge.copyWith(color: primary),
+      bodyMedium: LuaTextStyles.bodyMedium.copyWith(color: secondary),
+      labelLarge: LuaTextStyles.labelLarge.copyWith(color: primary),
+      labelMedium: LuaTextStyles.labelMedium.copyWith(color: primary),
+      labelSmall: LuaTextStyles.caption.copyWith(color: secondary),
     );
   }
 }

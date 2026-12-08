@@ -39,6 +39,11 @@ class LuaCard extends StatelessWidget {
     final background = backgroundColor ?? theme.colorScheme.surface;
     final border = borderColor ?? LuaTokens.borderSubtleOf(bright);
 
+    final padded = Padding(
+      padding: padding,
+      child: child,
+    );
+
     // El Material pinta fondo y borde BAJO el ink del InkWell: el ripple se
     // ve encima del fondo y recortado por el radio de la tarjeta.
     final card = Material(
@@ -49,29 +54,20 @@ class LuaCard extends StatelessWidget {
         side: BorderSide(color: border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        // Sin onTap el InkWell no absorbe gestos ni pinta hover/ripple.
-        onTap: onTap,
-        child: Padding(
-          padding: padding,
-          child: child,
-        ),
-      ),
+      child: onTap == null
+          ? padded
+          : InkWell(
+              onTap: onTap,
+              child: padded,
+            ),
     );
 
-    if (onTap == null) {
-      return Container(
-        margin: margin,
+    if (margin != null) {
+      return Padding(
+        padding: margin!,
         child: card,
       );
     }
-
-    return Container(
-      margin: margin,
-      child: Semantics(
-        button: true,
-        child: card,
-      ),
-    );
+    return card;
   }
 }

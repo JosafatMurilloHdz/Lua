@@ -56,6 +56,10 @@ class LuaTokens {
   static LuaSemanticPalette semanticNeutralOf(Brightness b) =>
       b == Brightness.dark ? LuaSemanticColors.neutralDark : LuaSemanticColors.neutral;
 
+  /// Paleta por fase según el brillo activo (claro u oscuro).
+  static PhasePalette phaseOf(Brightness b, LuaVisualPhase phase) =>
+      b == Brightness.dark ? darkPhaseFor(phase) : LuaColors.forPhase(phase);
+
   /// Paleta por fase en modo oscuro (PLAN.md §3.2).
   static PhasePalette darkPhaseFor(LuaVisualPhase phase) => switch (phase) {
         LuaVisualPhase.menstrual => LuaDarkPhasePalettes.menstrual,
@@ -109,16 +113,31 @@ class LuaSemanticColors {
   );
 
   // Modo oscuro (PLAN.md §3.2)
-  static const LuaSemanticPalette infoDark =
-      LuaSemanticPalette(background: Color(0xFF1C2B2A), on: Color(0xFF8DE7DF));
-  static const LuaSemanticPalette successDark =
-      LuaSemanticPalette(background: Color(0xFF1C3F3C), on: Color(0xFF8DE7DF));
-  static const LuaSemanticPalette warningDark =
-      LuaSemanticPalette(background: Color(0xFF2B261B), on: Color(0xFFFFD980));
-  static const LuaSemanticPalette criticalDark =
-      LuaSemanticPalette(background: Color(0xFF2A1E26), on: Color(0xFFFFB4AB));
-  static const LuaSemanticPalette neutralDark =
-      LuaSemanticPalette(background: Color(0xFF312C3D), on: Color(0xFFC4B9D1));
+  static const LuaSemanticPalette infoDark = LuaSemanticPalette(
+    background: Color(0xFF1C2B2A),
+    on: Color(0xFF8DE7DF),
+    border: Color(0xFF8DE7DF),
+  );
+  static const LuaSemanticPalette successDark = LuaSemanticPalette(
+    background: Color(0xFF1C3F3C),
+    on: Color(0xFF8DE7DF),
+    border: Color(0xFF8DE7DF),
+  );
+  static const LuaSemanticPalette warningDark = LuaSemanticPalette(
+    background: Color(0xFF2B261B),
+    on: Color(0xFFFFD980),
+    border: Color(0xFFFFD980),
+  );
+  static const LuaSemanticPalette criticalDark = LuaSemanticPalette(
+    background: Color(0xFF2A1E26),
+    on: Color(0xFFFFB4AB),
+    border: Color(0xFFFFB4AB),
+  );
+  static const LuaSemanticPalette neutralDark = LuaSemanticPalette(
+    background: Color(0xFF312C3D),
+    on: Color(0xFFC4B9D1),
+    border: Color(0xFFA79BB8),
+  );
 }
 
 /// Paletas por fase en modo oscuro (PLAN.md §3.2). `accessibleText` de cada

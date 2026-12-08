@@ -23,8 +23,10 @@ class LuaTextField extends StatelessWidget {
     this.maxLines = 1,
     this.minLines,
     this.enabled = true,
+    this.clearable = false,
     this.onChanged,
     this.onSubmitted,
+    this.onCleared,
     this.prefixIcon,
     this.suffixIcon,
     this.textInputAction,
@@ -42,16 +44,22 @@ class LuaTextField extends StatelessWidget {
   final int maxLines;
   final int? minLines;
   final bool enabled;
+
+  /// Muestra un botón para limpiar el campo cuando tiene texto (requiere `controller`).
+  final bool clearable;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
+  final VoidCallback? onCleared;
   final Widget? prefixIcon;
   final Widget? suffixIcon;
   final TextInputAction? textInputAction;
 
   @override
   Widget build(BuildContext context) {
-    final bright = Theme.of(context).brightness;
+    final theme = Theme.of(context);
+    final bright = theme.brightness;
     final interactive = LuaTokens.borderInteractiveOf(bright);
+    final subtle = LuaTokens.borderSubtleOf(bright);
     final focusColor = LuaTokens.focusOf(bright);
     final critical = LuaTokens.semanticCriticalOf(bright);
     final tertiary = LuaTokens.inkTertiaryOf(bright);
@@ -59,6 +67,10 @@ class LuaTextField extends StatelessWidget {
     final normalBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
       borderSide: BorderSide(color: interactive, width: 1.5),
+    );
+    final disabledBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: BorderSide(color: subtle, width: 1.2),
     );
     final focusBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(14),
@@ -68,6 +80,27 @@ class LuaTextField extends StatelessWidget {
       borderRadius: BorderRadius.circular(14),
       borderSide: BorderSide(color: critical.on, width: 2),
     );
+
+    Widget? effectiveSuffix = suffixIcon;
+    if (clearable && controller != null && suffixIcon == null) {
+      effectiveSuffix = ValueListenableBuilder<TextEditingValue>(
+        valueListenable: controller!,
+        builder: (_, value, _) {
+          if (value.text.isEmpty || !enabled) {
+            return const SizedBox.shrink();
+          }
+          return IconButton(
+            tooltip: 'Limpiar',
+            icon: const Icon(Icons.close_rounded, size: 20),
+            onPressed: () {
+              controller!.clear();
+              onChanged?.call('');
+              onCleared?.call();
+            },
+          );
+        },
+      );
+    }
 
     return TextField(
       controller: controller,
@@ -88,9 +121,11 @@ class LuaTextField extends StatelessWidget {
         hintText: hint,
         errorText: errorText,
         prefixIcon: prefixIcon,
-        suffixIcon: suffixIcon,
+        suffixIcon: effectiveSuffix,
         filled: true,
-        fillColor: Theme.of(context).colorScheme.surface,
+        fillColor: enabled
+            ? theme.colorScheme.surface
+            : theme.colorScheme.surface.withValues(alpha: 0.6),
         labelStyle: const TextStyle(fontSize: 14),
         hintStyle: TextStyle(fontSize: 14, color: tertiary),
         errorStyle: TextStyle(
@@ -104,7 +139,7 @@ class LuaTextField extends StatelessWidget {
         ),
         border: normalBorder,
         enabledBorder: normalBorder,
-        disabledBorder: normalBorder,
+        disabledBorder: disabledBorder,
         focusedBorder: focusBorder,
         errorBorder: errorBorder,
         focusedErrorBorder: errorBorder,
