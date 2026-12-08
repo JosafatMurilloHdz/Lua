@@ -45,7 +45,13 @@ class BackupPayloadService {
   /// Si ocurre cualquier error durante la restauración, SQLite hace rollback sin dañar datos previos.
   Future<void> importLogicalPayload(Map<String, dynamic> payload) async {
     final migrated = BackupMigrator.migrateToCurrent(payload);
-    final tables = Map<String, dynamic>.from(migrated['tables'] as Map);
+    final rawTables = migrated['tables'];
+    if (rawTables is! Map) {
+      throw BackupDecryptionException(
+        'La estructura interna del respaldo es inválida o está dañada.',
+      );
+    }
+    final tables = Map<String, dynamic>.from(rawTables);
 
     await _db.transaction(() async {
       await _db.delete(_db.periodosConfirmados).go();
@@ -107,8 +113,8 @@ class BackupPayloadService {
       }
 
       // No se importa `estado_respaldo_nube` de otro dispositivo para evitar arrastrar
-      // un `hashContenidoLogico` o cuenta remota ajenos que omitan futuros respaldos.
-      await _db.ensureDefaultProfile();
+      // un `hashContenidoLogico` o cuenta remota ajenos; se reconcilia onboarding con el historial.
+      await _db.reconcileOnboardingWithExistingData();
     });
   }
 }

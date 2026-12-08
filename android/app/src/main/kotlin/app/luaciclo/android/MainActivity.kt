@@ -71,6 +71,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         // Arranque en caliente desde un toque de widget (launchMode=singleTop):
         // reenvía la solicitud a Dart para abrir el registro sin duplicar pantallas.
         if (isDailyLoggerIntent(intent)) {
@@ -339,7 +340,7 @@ class MainActivity : FlutterFragmentActivity() {
                 val uri = data.data!!
                 Thread {
                     try {
-                        val stream = contentResolver.openOutputStream(uri)
+                        val stream = contentResolver.openOutputStream(uri, "wt")
                         if (stream == null) {
                             runOnUiThread {
                                 callback?.error("WRITE_FAILED", "No se pudo abrir el destino para escritura.", null)

@@ -81,8 +81,14 @@ class Argon2Params {
 
 /// Excepción lanzada cuando falla el descifrado, la contraseña o la integridad AAD.
 class BackupDecryptionException implements Exception {
-  BackupDecryptionException(this.message);
+  BackupDecryptionException(
+    this.message, {
+    this.isWrongSecret = false,
+    this.isVersionMismatch = false,
+  });
   final String message;
+  final bool isWrongSecret;
+  final bool isVersionMismatch;
 
   @override
   String toString() => 'BackupDecryptionException: $message';
@@ -119,6 +125,7 @@ class BackupMigrator {
     if (version > currentFormatVersion) {
       throw BackupDecryptionException(
         'Este respaldo fue creado con una versión más nueva de Lúa (v$version). Actualiza la app primero.',
+        isVersionMismatch: true,
       );
     }
 
@@ -202,8 +209,10 @@ class EnvelopeBackupCrypto {
     if (backupPassword.length < 8 || backupPassword.trim().isEmpty) {
       throw ArgumentError('La contraseña de respaldo debe tener al menos 8 caracteres.');
     }
-
     final normalizedRecovery = normalizeRecoveryCode(recoveryCode);
+    if (normalizedRecovery.isEmpty) {
+      throw ArgumentError('El código de recuperación no puede estar vacío.');
+    }
     final payloadCopy = Map<String, dynamic>.from(logicalPayload);
     payloadCopy['backup_format_version'] = BackupMigrator.currentFormatVersion;
 
@@ -508,6 +517,7 @@ class EnvelopeBackupCrypto {
     } on SecretBoxAuthenticationError {
       throw BackupDecryptionException(
         'Contraseña o código de recuperación incorrecto.',
+        isWrongSecret: true,
       );
     }
   }

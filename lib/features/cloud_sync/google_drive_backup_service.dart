@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
+import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -22,6 +23,7 @@ void luaWorkmanagerDispatcher() {
   Workmanager().executeTask((taskName, inputData) async {
     if (taskName != kLuaDailyBackupTask) return true;
     try {
+      WidgetsFlutterBinding.ensureInitialized();
       final keyManager = LocalKeyManager();
       final dbKeyHex = await keyManager.readDatabaseKeyHex();
       if (dbKeyHex == null) return false;
@@ -325,12 +327,25 @@ class GoogleDriveBackupService {
                 backupPassword: secret,
               );
 
+        final previousCloudState = await (db.select(db.estadoRespaldoNube)
+              ..where((t) => t.proveedor.equals('google_drive'))
+              ..limit(1))
+            .getSingleOrNull();
         await BackupPayloadService(db).importLogicalPayload(decrypted.payload);
         final header = EnvelopeBackupCrypto.extractHeader(bytes);
         await keyManager.saveBackupDekAndHeader(dek: decrypted.dek, header: header);
+        final restoredHash =
+            EnvelopeBackupCrypto.computeDeterministicLogicalHash(decrypted.payload);
+        await _upsertCloudState(
+          opaqueAccountId: previousCloudState?.idCuentaOpaco,
+          logicalHash: restoredHash,
+          lastBackupIso: candidate.modifiedTime.isNotEmpty
+              ? candidate.modifiedTime
+              : decrypted.createdAtUtc,
+        );
         return;
       } on BackupDecryptionException catch (e) {
-        if (e.message.contains('incorrecto')) {
+        if (e.isWrongSecret || e.isVersionMismatch) {
           rethrow;
         }
         lastCorruptionError = e;
@@ -394,16 +409,21 @@ class GoogleDriveBackupService {
       throw Exception('Google Drive no confirmó la creación del respaldo.');
     }
 
-    // Rotación estricta solo tras confirmar la subida: conservar últimas 5 copias completas
-    final files = await listCloudBackups();
-    if (files.length > maxRollingCopies) {
-      for (final old in files.sublist(maxRollingCopies)) {
-        if (old.id == uploadedId) continue;
-        await _dio.delete<void>(
-          'https://www.googleapis.com/drive/v3/files/${old.id}',
-          options: Options(headers: {'Authorization': 'Bearer $accessToken'}),
-        );
+    // Rotación no fatal tras confirmar la subida: un fallo al borrar copias
+    // viejas nunca debe ocultar el código de recuperación ni abortar el respaldo.
+    try {
+      final files = await listCloudBackups();
+      if (files.length > maxRollingCopies) {
+        for (final old in files.sublist(maxRollingCopies)) {
+          if (old.id == uploadedId) continue;
+          await _dio.delete<void>(
+            'https://www.googleapis.com/drive/v3/files/${old.id}',
+            options: Options(headers: {'Authorization': 'Bearer $accessToken'}),
+          );
+        }
       }
+    } catch (_) {
+      // Mejor esfuerzo: la copia nueva ya quedó confirmada en appDataFolder.
     }
   }
 

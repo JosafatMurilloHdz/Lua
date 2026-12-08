@@ -63,11 +63,33 @@ class _UpdateSheetState extends State<UpdateSheet> {
       setState(() => _statusMessage = 'Integridad SHA-256 confirmada. Abriendo instalador...');
       await widget.updaterService.launchNativeInstaller(apkFile);
       if (mounted) Navigator.of(context).pop();
+    } on OtaSecurityException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _statusMessage = null;
+        _error = e.message;
+      });
+    } on DioException catch (e) {
+      if (!mounted) return;
+      if (e.type == DioExceptionType.cancel) {
+        setState(() {
+          _downloading = false;
+          _statusMessage = null;
+        });
+        return;
+      }
+      setState(() {
+        _downloading = false;
+        _statusMessage = null;
+        _error = 'No se pudo descargar la actualización. Verifica tu conexión e inténtalo de nuevo.';
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _downloading = false;
-        _error = 'No se pudo completar la actualización. Verifica tu conexión e inténtalo de nuevo.';
+        _statusMessage = null;
+        _error = 'No se pudo completar la actualización. Inténtalo de nuevo más tarde.';
       });
     }
   }
@@ -125,8 +147,10 @@ class _UpdateSheetState extends State<UpdateSheet> {
               if (_downloading) ...[
                 const SizedBox(height: 10),
                 LinearProgressIndicator(value: _progress > 0 ? _progress : null),
-                const SizedBox(height: 6),
-                Text('${(_progress * 100).round()} %', style: theme.textTheme.bodyMedium),
+                if (_progress > 0) ...[
+                  const SizedBox(height: 6),
+                  Text('${(_progress * 100).round()} %', style: theme.textTheme.bodyMedium),
+                ],
               ],
               if (_error != null) ...[
                 const SizedBox(height: 12),

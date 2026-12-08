@@ -44,14 +44,29 @@ class GynecologicalPdfService {
         .where((s) => LocalDateUtil.compare(s.dateIso, cutoffIso) >= 0)
         .toList();
 
+    const painCodes = <String>{
+      'colicos',
+      'dolor_lumbar',
+      'dolor_espalda',
+      'dolor_cabeza',
+      'migrana',
+      'dolor_fuera_regla',
+      'dolor_unilateral',
+      'dispareunia',
+    };
+
     final symptomCounts = <String, int>{};
     var maxPain = 0;
     for (final s in filteredSymptoms) {
       symptomCounts[s.code] = (symptomCounts[s.code] ?? 0) + 1;
-      if (s.intensity > maxPain) maxPain = s.intensity;
+      if (painCodes.contains(s.code) && s.intensity > maxPain) {
+        maxPain = s.intensity;
+      }
     }
     final topSymptoms = symptomCounts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
+
+    final safeAlias = _sanitizeForPdf(userAlias);
 
     pw.ThemeData? pdfTheme;
     try {
@@ -95,9 +110,9 @@ class GynecologicalPdfService {
                     'Periodo cubierto: últimos $monthsRange meses | Generado el ${LocalDateUtil.formatShortEs(todayIso)}',
                     style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
                   ),
-                  if (userAlias.trim().isNotEmpty)
+                  if (safeAlias.isNotEmpty)
                     pw.Text(
-                      'Referencia: $userAlias',
+                      'Referencia: $safeAlias',
                       style: const pw.TextStyle(fontSize: 10),
                     ),
                 ],
@@ -197,6 +212,18 @@ class GynecologicalPdfService {
                         style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
                     pw.SizedBox(height: 3),
                     pw.Text(a.summary, style: const pw.TextStyle(fontSize: 9.5)),
+                    if (a.questionsForDoctor.isNotEmpty) ...[
+                      pw.SizedBox(height: 5),
+                      pw.Text(
+                        'Preguntas sugeridas para tu consulta:',
+                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9),
+                      ),
+                      for (final q in a.questionsForDoctor)
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.only(left: 8, top: 2),
+                          child: pw.Text('• $q', style: const pw.TextStyle(fontSize: 9)),
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -219,6 +246,12 @@ class GynecologicalPdfService {
     return pdf.save();
   }
 
+  /// Elimina emojis y caracteres fuera de Latin-1/extendido que la fuente Inter TTF no soporta en PDF.
+  static String _sanitizeForPdf(String raw) {
+    final cleaned = raw.replaceAll(RegExp(r'[^\x20-\x7E\xA0-\xFF]'), '').trim();
+    return cleaned;
+  }
+
   /// Elimina cualquier PDF temporal sin cifrar que haya quedado tanto en `pdf_exports/`
   /// como en la carpeta de caché interna de `share_plus/` (Android).
   static Future<void> cleanupResidualPdfs() async {
@@ -229,7 +262,11 @@ class GynecologicalPdfService {
         if (!await dir.exists()) continue;
         await for (final entity in dir.list()) {
           if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
-            await entity.delete();
+            try {
+              await entity.delete();
+            } catch (_) {
+              // Continuar limpiando el resto de archivos aunque alguno esté en uso
+            }
           }
         }
       }
@@ -244,10 +281,13 @@ class GynecologicalPdfService {
       'dolor_cabeza': 'Dolor de cabeza',
       'migrana': 'Migraña',
       'sensibilidad_mamaria': 'Sensibilidad mamaria',
+      'senos_sensibles': 'Senos sensibles',
       'hinchazon': 'Hinchazón',
       'fatiga': 'Fatiga',
       'acne': 'Acné',
       'dolor_espalda': 'Dolor de espalda',
+      'dolor_lumbar': 'Dolor lumbar',
+      'insomnio': 'Insomnio',
       'nauseas': 'Náuseas',
       'coagulos_grandes': 'Coágulos grandes',
       'dolor_fuera_regla': 'Dolor pélvico fuera de regla',
@@ -263,18 +303,23 @@ class GynecologicalPdfService {
       'irritable': 'Ánimo: Irritable',
       'ansiosa': 'Ánimo: Ansiosa',
       'triste': 'Ánimo: Triste',
+      'cansada': 'Ánimo: Cansada',
+      'energia': 'Ánimo: Con energía',
       'con_energia': 'Ánimo: Con energía',
     };
     return labels[code] ?? code.replaceAll('_', ' ');
   }
 
-  /// Genera el PDF desde la base local, abre la hoja de compartir y elimina el archivo
-  /// temporal (incluida la copia de caché de `share_plus`) apenas se cierra el diálogo.
+  /// Genera el PDF desde la base local, abre la hoja de compartir y programa la eliminación
+  /// del archivo temporal (incluida la copia de caché de `share_plus`).
   Future<void> exportAndShareFromDatabase({
     required AppDatabase db,
     required CycleAnalysisSummary analysis,
     required int monthsRange,
   }) async {
+    // Limpiar primero posibles residuos anteriores antes de crear uno nuevo
+    await cleanupResidualPdfs();
+
     final todayIso = LocalDateUtil.todayIso();
     final profile = await db.ensureDefaultProfile();
     final periodRows = await db.select(db.periodosConfirmados).get();
@@ -316,6 +361,7 @@ class GynecologicalPdfService {
       symptoms: symptoms,
       fluids: fluids,
       todayIso: todayIso,
+      goalMode: UserGoalMode.fromDb(profile.modoObjetivo),
     );
 
     final bytes = await buildReportPdfBytes(
@@ -345,11 +391,16 @@ class GynecologicalPdfService {
       );
     } finally {
       biometricLockService?.finishInternalOsIntent();
-      // Garantía obligatoria: eliminar de inmediato las copias sin cifrar en caché
-      if (await tempFile.exists()) {
-        await tempFile.delete();
-      }
-      await cleanupResidualPdfs();
+      // Dar un margen breve a la app receptora (WhatsApp/Drive/Gmail) para leer el URI
+      // antes de borrar las copias sin cifrar; además se limpia al reanudar y al iniciar la app.
+      Future<void>.delayed(const Duration(seconds: 20), () async {
+        try {
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+        } catch (_) {}
+        await cleanupResidualPdfs();
+      });
     }
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -10,6 +11,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_config.dart';
 import '../../core/security/biometric_lock_service.dart';
+
+/// Excepción específica para fallos de seguridad o integridad (SHA-256 / origen HTTPS)
+/// durante la descarga OTA, distinguible de errores de red o cancelaciones.
+class OtaSecurityException implements Exception {
+  const OtaSecurityException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'OtaSecurityException: $message';
+}
 
 class ReleaseUpdateInfo {
   const ReleaseUpdateInfo({
@@ -78,7 +89,11 @@ class GithubUpdaterService {
       if (!await dir.exists()) return;
       await for (final entity in dir.list()) {
         if (entity is File && entity.path.toLowerCase().endsWith('.apk')) {
-          await entity.delete();
+          try {
+            await entity.delete();
+          } catch (_) {
+            // Continuar con el resto de archivos
+          }
         }
       }
     } catch (_) {
@@ -101,7 +116,6 @@ class GithubUpdaterService {
     final response = await _dio.getUri<Map<String, dynamic>>(
       AppConfig.githubLatestReleaseUri,
     );
-    await prefs.setInt(_lastCheckPrefKey, nowMs);
 
     final data = response.data;
     if (data == null) return null;
@@ -117,15 +131,31 @@ class GithubUpdaterService {
 
     ReleaseUpdateInfo? candidate;
     if (versionAsset != null && versionAsset['browser_download_url'] is String) {
-      final manifestResp = await _dio.get<Map<String, dynamic>>(
-        versionAsset['browser_download_url'] as String,
+      final manifestUrl = versionAsset['browser_download_url'] as String;
+      if (!isAllowedDownloadUrl(manifestUrl)) {
+        return null;
+      }
+      // GitHub sirve assets de release con Content-Type: application/octet-stream,
+      // por lo que ResponseType.plain evita errores de parseo automático de Dio.
+      final manifestResp = await _dio.get<String>(
+        manifestUrl,
+        options: Options(responseType: ResponseType.plain),
       );
-      if (manifestResp.data != null) {
-        candidate = ReleaseUpdateInfo.fromVersionJson(manifestResp.data!);
+      final rawManifest = manifestResp.data;
+      if (rawManifest != null && rawManifest.trim().isNotEmpty) {
+        final decoded = jsonDecode(rawManifest);
+        if (decoded is Map<String, dynamic>) {
+          candidate = ReleaseUpdateInfo.fromVersionJson(decoded);
+        }
       }
     }
 
+    // Registrar timestamp solo cuando la comprobación completa del manifiesto tuvo éxito
+    await prefs.setInt(_lastCheckPrefKey, nowMs);
+
     if (candidate == null || candidate.apkUrl.isEmpty) return null;
+    if (!isAllowedDownloadUrl(candidate.apkUrl)) return null;
+    if (!_sha256HexRegex.hasMatch(candidate.sha256)) return null;
 
     final current = await PackageInfo.fromPlatform();
     final installedBuild = int.tryParse(current.buildNumber) ?? 0;
@@ -137,6 +167,19 @@ class GithubUpdaterService {
     );
 
     return hasNewer ? candidate : null;
+  }
+
+  /// Verifica que la URL de descarga sea HTTPS y pertenezca a los dominios oficiales de GitHub.
+  static bool isAllowedDownloadUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    return host == 'github.com' ||
+        host.endsWith('.github.com') ||
+        host == 'githubusercontent.com' ||
+        host.endsWith('.githubusercontent.com');
   }
 
   /// Comparación por versionCode (prioritario en Android) + semver.
@@ -180,14 +223,15 @@ class GithubUpdaterService {
     required void Function(double progress) onProgress,
     CancelToken? cancelToken,
   }) async {
-    final parsedUri = Uri.tryParse(release.apkUrl);
-    if (parsedUri == null || parsedUri.scheme != 'https' || parsedUri.host.isEmpty) {
-      throw Exception('URL de descarga inválida; se requiere HTTPS.');
+    if (!isAllowedDownloadUrl(release.apkUrl)) {
+      throw const OtaSecurityException(
+        'La URL de descarga no pertenece a GitHub HTTPS. Se canceló por seguridad.',
+      );
     }
 
     final expectedHash = release.sha256.toLowerCase().trim();
     if (!_sha256HexRegex.hasMatch(expectedHash)) {
-      throw Exception(
+      throw const OtaSecurityException(
         'La publicación no incluye un código SHA-256 válido. Se canceló la descarga por seguridad.',
       );
     }
@@ -203,22 +247,33 @@ class GithubUpdaterService {
       await targetFile.delete();
     }
 
-    await _dio.download(
-      release.apkUrl,
-      targetFile.path,
-      cancelToken: cancelToken,
-      onReceiveProgress: (received, total) {
-        if (total > 0) {
-          onProgress((received / total).clamp(0.0, 1.0));
-        }
-      },
-    );
+    try {
+      await _dio.download(
+        release.apkUrl,
+        targetFile.path,
+        cancelToken: cancelToken,
+        onReceiveProgress: (received, total) {
+          if (total > 0) {
+            onProgress((received / total).clamp(0.0, 1.0));
+          }
+        },
+      );
+    } catch (_) {
+      if (await targetFile.exists()) {
+        try {
+          await targetFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    }
 
     // Verificar integridad obligatoria de la descarga mediante SHA-256
     final digest = await computeFileSha256(targetFile);
     if (digest.toLowerCase() != expectedHash) {
-      await targetFile.delete();
-      throw Exception(
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      throw const OtaSecurityException(
         'La verificación SHA-256 de la descarga falló. Se eliminó el archivo por seguridad.',
       );
     }
