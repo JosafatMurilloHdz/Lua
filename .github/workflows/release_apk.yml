@@ -83,14 +83,12 @@ jobs:
       - name: Compilar APK de producción ofuscado (arm64-v8a)
         env:
           REPO_FULL_NAME: ${{ github.repository }}
-          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
         run: |
           flutter build apk --release \
             --target-platform android-arm64 \
             --obfuscate \
             --split-debug-info=./symbols \
-            --dart-define="GITHUB_REPO=${REPO_FULL_NAME}" \
-            --dart-define="GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID}"
+            --dart-define="GITHUB_REPO=${REPO_FULL_NAME}"
 
       - name: Preparar artefactos, SHA-256 y version.json
         id: metadata
