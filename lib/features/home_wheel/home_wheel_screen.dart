@@ -488,6 +488,8 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                           todayKind: analysis.todayStatus.kind,
                           todayPulse: _todayPulseController.value,
                           pulseActive: _todayPulseController.isAnimating,
+                          periodConfirmed:
+                              currentWindow?.isConfirmedPeriod ?? true,
                           hideFertility: UserGoalMode.fromDb(
                             profile?.modoObjetivo ?? 'ciclo',
                           ).hidesFertilityAndOvulation,
@@ -560,6 +562,34 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                 ),
               ),
             ),
+          ),
+
+          const SizedBox(height: LuaSpacing.xs),
+
+          // Controles externos del anillo (UI-029): día anterior, hoy y día
+          // siguiente en objetivos de 48×48; el gesto sobre el anillo es
+          // complementario, no exclusivo.
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                tooltip: 'Día anterior',
+                icon: const Icon(Icons.chevron_left_rounded),
+                onPressed: () => setState(() => _ringDayOffset -= 1),
+              ),
+              IconButton(
+                tooltip: 'Volver a hoy',
+                icon: const Icon(Icons.today_rounded),
+                onPressed: _ringDayOffset == 0
+                    ? null
+                    : () => setState(() => _ringDayOffset = 0),
+              ),
+              IconButton(
+                tooltip: 'Día siguiente',
+                icon: const Icon(Icons.chevron_right_rounded),
+                onPressed: () => setState(() => _ringDayOffset += 1),
+              ),
+            ],
           ),
 
           const SizedBox(height: LuaSpacing.md),

@@ -28,6 +28,7 @@ class CycleRingPainter extends CustomPainter {
     this.todayKind, // fase del día actual, para el halo accesible
     this.todayPulse = 0.0, // 0.0..1.0 progreso del pulso de hoy
     this.pulseActive = false, // false = movimiento reducido: halo estático
+    this.periodConfirmed = true, // gota sólida vs outline (UI-028)
   });
 
   final int totalDays;
@@ -44,6 +45,7 @@ class CycleRingPainter extends CustomPainter {
   final CycleDayKind? todayKind;
   final double todayPulse;
   final bool pulseActive;
+  final bool periodConfirmed;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -161,10 +163,55 @@ class CycleRingPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.6,
         );
+      } else if (isPeriod) {
+        // Gota (UI-028): sólida para periodo confirmado, outline para estimado;
+        // distinguible sin depender del color.
+        final dropPath = _dropPath(pt, 6.2);
+        if (periodConfirmed) {
+          canvas.drawPath(dropPath, Paint()..color = beadColor);
+        } else {
+          canvas.drawPath(
+            dropPath,
+            Paint()
+              ..color = beadColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.6,
+          );
+        }
+      } else if (isFertile) {
+        // Banda rectangular redondeada para la ventana fértil (UI-028)
+        final rect = Rect.fromCenter(center: pt, width: 11, height: 4.2);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2.4)),
+          Paint()..color = beadColor,
+        );
       } else {
         canvas.drawCircle(pt, 4.8, Paint()..color = beadColor);
       }
     }
+  }
+
+  /// Trazo de gota centrado en [c] con base circular de radio [r].
+  Path _dropPath(Offset c, double r) {
+    return Path()
+      ..moveTo(c.dx, c.dy - r * 1.6)
+      ..cubicTo(
+        c.dx + r * 0.75, c.dy - r * 0.7,
+        c.dx + r, c.dy - r * 0.1,
+        c.dx + r, c.dy + r * 0.5,
+      )
+      ..arcTo(
+        Rect.fromCircle(center: Offset(c.dx, c.dy + r * 0.5), radius: r),
+        0,
+        pi,
+        false,
+      )
+      ..cubicTo(
+        c.dx - r, c.dy - r * 0.1,
+        c.dx - r * 0.75, c.dy - r * 0.7,
+        c.dx, c.dy - r * 1.6,
+      )
+      ..close();
   }
 
   PhasePalette _paletteForKind(CycleDayKind kind) {
@@ -187,12 +234,18 @@ class CycleRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CycleRingPainter oldDelegate) {
+    // UI-031: incluye duración de sangrado, rangos fértiles y confirmación del
+    // periodo; antes un cambio solo de pauta fértil no repintaba el anillo.
     return oldDelegate.activeDayIndex != activeDayIndex ||
         oldDelegate.todayDayIndex != todayDayIndex ||
         oldDelegate.todayPulse != todayPulse ||
         oldDelegate.pulseActive != pulseActive ||
         oldDelegate.todayKind != todayKind ||
         oldDelegate.totalDays != totalDays ||
+        oldDelegate.periodLength != periodLength ||
+        oldDelegate.periodConfirmed != periodConfirmed ||
+        oldDelegate.fertileStartDay != fertileStartDay ||
+        oldDelegate.fertileEndDay != fertileEndDay ||
         oldDelegate.waveProgress != waveProgress ||
         oldDelegate.activeKind != activeKind ||
         oldDelegate.ovulationDay != ovulationDay ||

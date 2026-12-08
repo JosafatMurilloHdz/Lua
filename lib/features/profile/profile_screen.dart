@@ -140,6 +140,7 @@ class ProfileScreen extends ConsumerWidget {
                       'lavanda_serena',
                       'bosque_menta',
                       'modo_nocturno',
+                      'sistema',
                     ].contains(profile.temaVisual)
                         ? profile.temaVisual
                         : 'lua_clasico',
@@ -149,6 +150,8 @@ class ProfileScreen extends ConsumerWidget {
                       DropdownMenuItem(value: 'lavanda_serena', child: Text('Lavanda')),
                       DropdownMenuItem(value: 'bosque_menta', child: Text('Menta')),
                       DropdownMenuItem(value: 'modo_nocturno', child: Text('Nocturno')),
+                      // UI-080: seguir el modo claro/oscuro del sistema.
+                      DropdownMenuItem(value: 'sistema', child: Text('Seguir sistema')),
                     ],
                     onChanged: (v) async {
                       if (v == null) return;
@@ -1865,6 +1868,8 @@ class ProfileScreen extends ConsumerWidget {
         return 'Bosque Menta';
       case 'modo_nocturno':
         return 'Modo Nocturno';
+      case 'sistema':
+        return 'Seguir el sistema';
       default:
         return 'Lúa Clásico (dinámico por fase)';
     }

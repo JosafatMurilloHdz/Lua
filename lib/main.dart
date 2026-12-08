@@ -14,6 +14,7 @@ import 'core/security/local_key_manager.dart';
 import 'core/security/reminder_alarm_service.dart';
 import 'core/security/screen_security_service.dart';
 import 'core/theme/lua_theme.dart';
+import 'core/theme/lua_tokens.dart';
 import 'features/cloud_sync/google_drive_backup_service.dart';
 import 'features/cycle_engine/models/cycle_models.dart';
 import 'features/github_updater/github_updater_service.dart';
@@ -299,7 +300,12 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
 
     final activePhase = _mapPhase(analysis.todayStatus.kind);
     final themePreset = profile?.temaVisual ?? 'lua_clasico';
-    final isDark = themePreset == 'modo_nocturno';
+    // UI-080: "sistema" sigue el modo claro/oscuro del teléfono.
+    final themeMode = switch (themePreset) {
+      'modo_nocturno' => ThemeMode.dark,
+      'sistema' => ThemeMode.system,
+      _ => ThemeMode.light,
+    };
 
     return MaterialApp.router(
       title: 'Lúa',
@@ -315,8 +321,11 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
         activePhase: activePhase,
         themePreset: themePreset,
       ),
-      darkTheme: LuaTheme.buildDarkTheme(),
-      themeMode: isDark ? ThemeMode.dark : ThemeMode.light,
+      // Modo oscuro dinámico por fase (Fase 4: tokens oscuros aplicados).
+      darkTheme: LuaTheme.buildDarkTheme(
+        activePhasePalette: LuaTokens.darkPhaseFor(activePhase),
+      ),
+      themeMode: themeMode,
       routerConfig: _router,
       builder: (context, child) {
         final content = child ?? const SizedBox.shrink();

@@ -53,13 +53,23 @@ class HormoneCurvesReferenceCard extends StatelessWidget {
               style: theme.textTheme.labelSmall,
             ),
             const SizedBox(height: 14),
-            SizedBox(
-              height: 120,
-              width: double.infinity,
-              child: CustomPaint(
-                painter: _HormoneCurvesPainter(
-                  normalizedDay: normalizedDay,
-                  isDark: theme.brightness == Brightness.dark,
+            // Descripción semántica de la gráfica (Fase 4): TalkBack anuncia
+            // qué representa y dónde está hoy, no solo "imagen".
+            Semantics(
+              label:
+                  'Gráfica ilustrativa de las curvas de estrógeno, progesterona, '
+                  'LH y FSH de un ciclo de 28 días de referencia. Hoy está en el '
+                  'día ${normalizedDay.round()} de la escala. No mide tus niveles '
+                  'hormonales reales.',
+              excludeSemantics: true,
+              child: SizedBox(
+                height: 120,
+                width: double.infinity,
+                child: CustomPaint(
+                  painter: _HormoneCurvesPainter(
+                    normalizedDay: normalizedDay,
+                    isDark: theme.brightness == Brightness.dark,
+                  ),
                 ),
               ),
             ),

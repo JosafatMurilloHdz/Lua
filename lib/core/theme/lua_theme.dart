@@ -210,27 +210,39 @@ class LuaTheme {
     );
   }
 
-  static ThemeData buildDarkTheme() {
-    const colorScheme = ColorScheme(
+  /// Modo oscuro dinámico por fase (tokens oscuros completos del plan §3.2):
+  /// si se entrega la paleta oscura de la fase activa, el color primario y su
+  /// contenedor la siguen; sin paleta se conserva el coral nocturno clásico.
+  /// Los tonos claros (`accessibleText`) van sobre fondos oscuros con
+  /// contraste verificado >= 4.5:1 (wcag_contrast_test.dart).
+  static ThemeData buildDarkTheme({PhasePalette? activePhasePalette}) {
+    final primary = activePhasePalette?.accessibleText ?? LuaColors.darkCoralAccent;
+    final onPrimary = LuaColors.darkBackground;
+    final primaryContainer =
+        activePhasePalette?.surfaceTint ?? const Color(0xFF472534);
+    final onPrimaryContainer =
+        activePhasePalette?.accessibleText ?? LuaColors.darkWarmText;
+
+    final colorScheme = ColorScheme(
       brightness: Brightness.dark,
-      primary: LuaColors.darkCoralAccent,
-      onPrimary: LuaColors.darkBackground,
-      primaryContainer: Color(0xFF472534),
-      onPrimaryContainer: LuaColors.darkWarmText,
-      secondary: Color(0xFF63D9CD),
+      primary: primary,
+      onPrimary: onPrimary,
+      primaryContainer: primaryContainer,
+      onPrimaryContainer: onPrimaryContainer,
+      secondary: const Color(0xFF63D9CD),
       onSecondary: LuaColors.darkBackground,
-      secondaryContainer: Color(0xFF1C3F3C),
+      secondaryContainer: const Color(0xFF1C3F3C),
       onSecondaryContainer: LuaColors.darkWarmText,
-      tertiary: Color(0xFFB59AE8),
+      tertiary: const Color(0xFFB59AE8),
       onTertiary: LuaColors.darkBackground,
-      tertiaryContainer: Color(0xFF372854),
+      tertiaryContainer: const Color(0xFF372854),
       onTertiaryContainer: LuaColors.darkWarmText,
-      error: Color(0xFFFFB4AB),
-      onError: Color(0xFF690005),
+      error: const Color(0xFFFFB4AB),
+      onError: const Color(0xFF690005),
       surface: LuaColors.darkSurface,
       onSurface: LuaColors.darkWarmText,
       onSurfaceVariant: LuaColors.darkMutedText,
-      outline: Color(0xFF423B52),
+      outline: const Color(0xFF423B52),
     );
 
     return ThemeData(
