@@ -51,18 +51,28 @@ class LuaChip extends StatelessWidget {
     final bright = theme.brightness;
     final effectiveSelectedColor =
         selectedColor ?? theme.colorScheme.primary;
-    // Bug de contraste reportado: blanco fijo sobre un primario claro de modo
-    // oscuro (~2.4:1); se resuelve contra el tema salvo indicación explícita.
-    final effectiveOnSelectedColor =
-        onSelectedColor ?? theme.colorScheme.onPrimary;
+    // Contraste garantizado en claro y oscuro: si se pasa selectedColor
+    // explícito sin onSelectedColor, elegir blanco/oscuro según luminancia.
+    final effectiveOnSelectedColor = onSelectedColor ??
+        (selectedColor != null
+            ? (ThemeData.estimateBrightnessForColor(effectiveSelectedColor) ==
+                    Brightness.dark
+                ? Colors.white
+                : LuaTokens.inkPrimary)
+            : theme.colorScheme.onPrimary);
     final unselectedForeground = LuaTokens.inkPrimaryOf(bright);
+    final isDisabled = onToggle == null;
 
     Widget chip = FilterChip(
       avatar: icon != null
           ? Icon(
               icon,
               size: 17,
-              color: selected ? onSelectedColor : effectiveSelectedColor,
+              color: selected
+                  ? effectiveOnSelectedColor
+                  : (isDisabled
+                      ? unselectedForeground.withValues(alpha: 0.38)
+                      : effectiveSelectedColor),
             )
           : null,
       label: Text(label),
@@ -73,15 +83,23 @@ class LuaChip extends StatelessWidget {
       labelStyle: TextStyle(
         fontSize: 13,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-        color: selected ? onSelectedColor : unselectedForeground,
+        color: selected
+            ? effectiveOnSelectedColor
+            : (isDisabled
+                ? unselectedForeground.withValues(alpha: 0.38)
+                : unselectedForeground),
       ),
-      checkmarkColor: onSelectedColor,
+      checkmarkColor: effectiveOnSelectedColor,
       showCheckmark: icon == null && selected,
       selectedColor: effectiveSelectedColor,
       backgroundColor: theme.colorScheme.surface,
       side: selected
           ? BorderSide(color: effectiveSelectedColor)
-          : BorderSide(color: LuaTokens.borderInteractiveOf(bright)),
+          : BorderSide(
+              color: isDisabled
+                  ? LuaTokens.borderInteractiveOf(bright).withValues(alpha: 0.38)
+                  : LuaTokens.borderInteractiveOf(bright),
+            ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(LuaRadius.pill),
       ),

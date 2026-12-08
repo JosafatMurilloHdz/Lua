@@ -64,7 +64,9 @@ void main() {
 
       // "colicos" sin acentos encuentra "Cólicos" (UI-007): la sección de
       // sangrado se pliega y la de síntomas queda al frente.
-      final searchField = find.widgetWithHint(TextField, hint);
+      final searchField = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.hintText == hint,
+      );
       expect(searchField, findsOneWidget);
       await tester.enterText(searchField, 'colicos');
       await tester.pump();
@@ -89,7 +91,8 @@ void main() {
 
       // El texto visible quedó vacío (el hint vuelve a mostrarse) y todas
       // las secciones regresan.
-      expect(find.widgetWithHint(TextField, hint), findsOneWidget);
+      expect(searchField, findsOneWidget);
+      expect(tester.widget<TextField>(searchField).controller?.text, isEmpty);
       expect(find.text('Flujo menstrual y manchado'), findsOneWidget);
     },
   );

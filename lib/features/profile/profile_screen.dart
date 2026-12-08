@@ -1254,15 +1254,13 @@ class ProfileScreen extends ConsumerWidget {
     );
     final password = passCtrl.text;
     _disposeControllerLater(passCtrl);
-    if (proceed != true) return;
+    if (proceed != true || !context.mounted) return;
     if (password.length < 8 || password.trim().isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('La contraseña debe tener al menos 8 caracteres.'),
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('La contraseña debe tener al menos 8 caracteres.'),
+        ),
+      );
       return;
     }
 
@@ -1358,7 +1356,7 @@ class ProfileScreen extends ConsumerWidget {
     );
     final secret = secretCtrl.text;
     _disposeControllerLater(secretCtrl);
-    if (ok != true || secret.isEmpty) return;
+    if (ok != true || secret.isEmpty || !context.mounted) return;
 
     // Confirmación de reemplazo (Fase 1): restaurar borra primero todo el
     // historial local; la usuaria debe saber exactamente qué se pierde.
@@ -1533,15 +1531,13 @@ class ProfileScreen extends ConsumerWidget {
     );
     final password = passCtrl.text;
     _disposeControllerLater(passCtrl);
-    if (ok != true) return;
+    if (ok != true || !context.mounted) return;
     if (password.length < 8 || password.trim().isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('La contraseña debe tener al menos 8 caracteres.'),
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('La contraseña debe tener al menos 8 caracteres.'),
+        ),
+      );
       return;
     }
 
@@ -1644,7 +1640,8 @@ class ProfileScreen extends ConsumerWidget {
     );
     final secret = secretCtrl.text;
     _disposeControllerLater(secretCtrl);
-    if (ok != true || secret.isEmpty) return;
+    if (ok != true || secret.isEmpty || !context.mounted) return;
+    final backupBytes = bytes;
 
     // Confirmación de reemplazo (Fase 1): restaurar borra primero todo el
     // historial local; la usuaria debe saber exactamente qué se pierde.
@@ -1685,18 +1682,18 @@ class ProfileScreen extends ConsumerWidget {
         () async {
           final res = useRecovery
               ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
-                  encryptedBytes: bytes,
+                  encryptedBytes: backupBytes,
                   recoveryCode: secret,
                 )
               : await EnvelopeBackupCrypto.decryptWithPassword(
-                  encryptedBytes: bytes,
+                  encryptedBytes: backupBytes,
                   backupPassword: secret,
                 );
           final db = ref.read(appDatabaseProvider);
           await BackupPayloadService(db).importLogicalPayload(res.payload);
 
           // Guardar DEK y encabezado juntos para mantener sincronía con respaldos silenciosos
-          final header = EnvelopeBackupCrypto.extractHeader(bytes);
+          final header = EnvelopeBackupCrypto.extractHeader(backupBytes);
           await ref.read(localKeyManagerProvider).saveBackupDekAndHeader(
                 dek: res.dek,
                 header: header,

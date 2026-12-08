@@ -602,6 +602,7 @@ class _PregnancyJourneyScreenState extends ConsumerState<PregnancyJourneyScreen>
     final todayIso = LocalDateUtil.todayIso();
 
     if (choice == 'loss') {
+      if (!context.mounted) return;
       // Paso 2: confirmación explícita; ninguna acción sensible por accidente.
       final confirmed = await showDialog<bool>(
         context: context,
