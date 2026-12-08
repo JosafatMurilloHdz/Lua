@@ -53,17 +53,26 @@ class CycleRingPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = (min(size.width, size.height) / 2) - 22;
 
+    final bright = isDark ? Brightness.dark : Brightness.light;
+    final menstrualPal = LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual);
+    final calmPal = LuaTokens.phaseOf(bright, LuaVisualPhase.calmFollicular);
+    final fertilePal = LuaTokens.phaseOf(bright, LuaVisualPhase.fertile);
+    final ovuPal = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
+    final pregPal = LuaTokens.phaseOf(bright, LuaVisualPhase.pregnancyPostpartum);
+
     // 1. Onda expansiva coral suave al confirmar inicio de periodo
     if (waveProgress > 0 && waveProgress < 1) {
       final wavePaint = Paint()
-        ..color = LuaColors.menstrual.decorative.withValues(alpha: (1 - waveProgress) * 0.35)
+        ..color = menstrualPal.decorative.withValues(alpha: (1 - waveProgress) * 0.35)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 14 * (1 - waveProgress);
       canvas.drawCircle(center, radius * (0.75 + waveProgress * 0.42), wavePaint);
     }
 
     // 2. Halo interior suave
-    final haloColor = _paletteForKind(activeKind).decorative;
+    final haloColor =
+        (isDark ? _darkPaletteForKind(activeKind) : _paletteForKind(activeKind))
+            .decorative;
     final haloPaint = Paint()
       ..color = haloColor.withValues(alpha: isDark ? 0.14 : 0.12)
       ..style = PaintingStyle.fill;
@@ -96,15 +105,15 @@ class CycleRingPainter extends CustomPainter {
 
       Color beadColor;
       if (activeKind == CycleDayKind.pregnancy || activeKind == CycleDayKind.postpartum) {
-        beadColor = LuaColors.pregnancyPostpartum.decorative;
+        beadColor = pregPal.decorative;
       } else if (isPeriod) {
-        beadColor = LuaColors.menstrual.decorative;
+        beadColor = menstrualPal.decorative;
       } else if (isOvu) {
-        beadColor = LuaColors.ovulation.decorative;
+        beadColor = ovuPal.decorative;
       } else if (isFertile) {
-        beadColor = LuaColors.fertile.decorative;
+        beadColor = fertilePal.decorative;
       } else {
-        beadColor = LuaColors.calmFollicular.decorative.withValues(alpha: 0.55);
+        beadColor = calmPal.decorative.withValues(alpha: 0.55);
       }
 
       if (isToday) {
@@ -164,7 +173,7 @@ class CycleRingPainter extends CustomPainter {
           pt,
           beadRadius + 2.8,
           Paint()
-            ..color = LuaColors.ovulation.accessibleText
+            ..color = ovuPal.accessibleText
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.6,
         );
@@ -259,9 +268,10 @@ class CycleRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CycleRingPainter oldDelegate) {
-    // UI-031: incluye duración de sangrado, rangos fértiles y confirmación del
-    // periodo; antes un cambio solo de pauta fértil no repintaba el anillo.
-    return oldDelegate.activeDayIndex != activeDayIndex ||
+    // UI-031: incluye duración de sangrado, rangos fértiles, brillo y confirmación del
+    // periodo; antes un cambio solo de tema o pauta fértil no repintaba el anillo.
+    return oldDelegate.isDark != isDark ||
+        oldDelegate.activeDayIndex != activeDayIndex ||
         oldDelegate.todayDayIndex != todayDayIndex ||
         oldDelegate.todayPulse != todayPulse ||
         oldDelegate.pulseActive != pulseActive ||

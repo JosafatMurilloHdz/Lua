@@ -6,12 +6,14 @@ import 'package:go_router/go_router.dart';
 import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
-import '../../core/theme/lua_theme.dart';
-import '../../shared/widgets/incognito_text_field.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_button.dart';
+import '../../core/ui/lua_text_field.dart';
 import '../cycle_engine/models/cycle_models.dart';
 
 /// Asistente inicial rápido (< 2 minutos) optimizado para usuarias que migran desde Flo.
-/// Incluye el aviso médico explícito obligatorio y captura táctil de los últimos 3 a 6 periodos.
+/// Orden lógico: Bienvenida/Privacidad -> Objetivo actual (incluyendo posparto) ->
+/// Periodos anteriores y duración del ciclo (omitidos en embarazo y posparto).
 class OnboardingScreen extends ConsumerStatefulWidget {
   const OnboardingScreen({super.key, this.finishOpensLogger = false});
 
@@ -49,9 +51,30 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   /// fecha ficticia como edad gestacional real.
   bool _pregnancyLmpConfirmed = false;
 
+  /// Fecha opcional de parto cuando se elige modo Posparto desde el onboarding.
+  String? _postpartumDeliveryIso;
+
   /// Bloqueo de reentrada (UI-017): un doble toque no duplica periodos,
   /// embarazos ni configuraciones anticonceptivas.
   bool _finishing = false;
+
+  bool get _skipsCycleSteps =>
+      _goalMode == UserGoalMode.embarazo || _goalMode == UserGoalMode.posparto;
+
+  int get _totalSteps => _skipsCycleSteps ? 2 : 4;
+
+  int get _lastStepIndex => _totalSteps - 1;
+
+  bool get _hasPeriodOverlapWarning {
+    if (_selectedPeriodStarts.length < 2) return false;
+    final sorted = [..._selectedPeriodStarts]..sort();
+    for (var i = 1; i < sorted.length; i++) {
+      if (LocalDateUtil.daysBetween(sorted[i - 1], sorted[i]) < _periodDuration) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   Future<void> _pickPeriodDate() async {
     final now = DateTime.now();
@@ -81,6 +104,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       return;
     }
     setState(() {
+      _skippedPeriodDates = false;
       _selectedPeriodStarts.add(iso);
       _selectedPeriodStarts.sort();
     });
@@ -98,11 +122,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
     try {
       final profile = await db.ensureDefaultProfile();
+      final todayIso = LocalDateUtil.todayIso();
 
       // Guardado final transaccional (UI-016): perfil, periodos, método
-      // anticonceptivo y embarazo se confirman juntos (drift anida la
-      // transacción del servicio de periodos como savepoint) o no se confirma
-      // nada, sin estados a medias si algo falla a mitad del asistente.
+      // anticonceptivo y embarazo se confirman juntos o no se confirma nada.
       await db.transaction(() async {
         await (db.update(db.perfilUsuaria)
                 ..where((t) => t.id.equals(profile.id)))
@@ -117,12 +140,19 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           ),
         );
 
-        if (_goalMode != UserGoalMode.embarazo &&
-            _goalMode != UserGoalMode.posparto) {
-          for (final startIso in _selectedPeriodStarts) {
-            final endIso = LocalDateUtil.addDays(startIso, _periodDuration - 1);
-            final isFutureEnd =
-                LocalDateUtil.compare(endIso, LocalDateUtil.todayIso()) > 0;
+        if (!_skipsCycleSteps && !_skippedPeriodDates) {
+          final sortedStarts = [..._selectedPeriodStarts]..sort();
+          for (var i = 0; i < sortedStarts.length; i++) {
+            final startIso = sortedStarts[i];
+            var endIso = LocalDateUtil.addDays(startIso, _periodDuration - 1);
+            // Evitar solape con el siguiente periodo si se subió el slider después
+            if (i + 1 < sortedStarts.length) {
+              final maxEnd = LocalDateUtil.addDays(sortedStarts[i + 1], -1);
+              if (LocalDateUtil.compare(endIso, maxEnd) > 0) {
+                endIso = maxEnd;
+              }
+            }
+            final isFutureEnd = LocalDateUtil.compare(endIso, todayIso) > 0;
             await domain.startPeriod(
               startDateIso: startIso,
               endDateIso: isFutureEnd ? null : endIso,
@@ -131,11 +161,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         }
 
         if (_goalMode.inheritsContraceptiveProtection) {
-          final packStartIso =
-              _goalMode == UserGoalMode.hormonalConPausa
-                  ? LocalDateUtil.addDays(
-                      LocalDateUtil.todayIso(), -(_packCurrentDay - 1))
-                  : LocalDateUtil.todayIso();
+          final packStartIso = _goalMode == UserGoalMode.hormonalConPausa
+              ? LocalDateUtil.addDays(todayIso, -(_packCurrentDay - 1))
+              : todayIso;
           await db.into(db.configuracionAnticonceptivo).insert(
                 ConfiguracionAnticonceptivoCompanion.insert(
                   metodo: _goalMode == UserGoalMode.diuCobre
@@ -157,6 +185,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 SeguimientoEmbarazoCompanion.insert(
                   fumReferencia: _pregnancyLmpIso,
                   etapa: const Value('gestacion'),
+                ),
+              );
+        } else if (_goalMode == UserGoalMode.posparto) {
+          final deliveryIso = _postpartumDeliveryIso ?? todayIso;
+          await db.into(db.seguimientoEmbarazo).insert(
+                SeguimientoEmbarazoCompanion.insert(
+                  fumReferencia: deliveryIso,
+                  etapa: const Value('posparto'),
+                  fechaFinEtapa: Value(deliveryIso),
                 ),
               );
         }
@@ -193,6 +230,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final currentStep = _step.clamp(0, _lastStepIndex);
+
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -208,57 +247,54 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('Bienvenida a Lúa', style: theme.textTheme.titleLarge),
-                        Text('Paso ${_step + 1} de 4 · 100 % privado en tu celular',
-                            style: theme.textTheme.bodyMedium),
+                        Text(
+                          'Paso ${currentStep + 1} de $_totalSteps · 100 % privado en tu celular',
+                          style: theme.textTheme.bodyMedium,
+                        ),
                       ],
                     ),
                   ),
                 ],
               ),
             ),
-            LinearProgressIndicator(value: (_step + 1) / 4),
+            LinearProgressIndicator(value: (currentStep + 1) / _totalSteps),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(20),
-                child: _buildCurrentStep(theme),
+                child: _buildCurrentStep(theme, currentStep),
               ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
               child: Row(
                 children: [
-                  if (_step > 0) ...[
+                  if (currentStep > 0) ...[
                     Expanded(
-                      child: OutlinedButton(
-                        // Bloqueado mientras se guarda (UI-017).
+                      child: LuaButton.secondary(
+                        label: 'Atrás',
                         onPressed: _finishing
                             ? null
-                            : () => setState(() => _step--),
-                        child: const Text('Atrás'),
+                            : () => setState(() => _step = currentStep - 1),
                       ),
                     ),
                     const SizedBox(width: 12),
                   ],
                   Expanded(
                     flex: 2,
-                    child: FilledButton(
-                      // Doble toque no reenvía el guardado (UI-017).
-                      onPressed: _canProceed() && !_finishing
+                    child: LuaButton.primary(
+                      label: currentStep < _lastStepIndex
+                          ? 'Continuar'
+                          : 'Empezar a usar Lúa',
+                      loading: _finishing,
+                      onPressed: _canProceed(currentStep) && !_finishing
                           ? () {
-                              if (_step < 3) {
-                                setState(() => _step++);
+                              if (currentStep < _lastStepIndex) {
+                                setState(() => _step = currentStep + 1);
                               } else {
                                 _finishOnboarding();
                               }
                             }
                           : null,
-                      child: _finishing
-                          ? const SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text(_step < 3 ? 'Continuar' : 'Empezar a usar Lúa'),
                     ),
                   ),
                 ],
@@ -270,22 +306,26 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     );
   }
 
-  bool _canProceed() {
-    if (_step == 0) return _disclaimerAccepted;
-    // Paso de periodos: sin fecha ficticia — se requiere al menos una fecha
-    // real o la omisión explícita (UI-015).
-    if (_step == 1) {
-      return _selectedPeriodStarts.isNotEmpty || _skippedPeriodDates;
-    }
-    // Paso de objetivo: el embarazo exige una FUM elegida explícitamente.
-    if (_step == 3) {
+  bool _canProceed(int currentStep) {
+    if (currentStep == 0) return _disclaimerAccepted;
+    // Paso 1: Objetivo actual — embarazo exige FUM elegida explícitamente.
+    if (currentStep == 1) {
       return _goalMode != UserGoalMode.embarazo || _pregnancyLmpConfirmed;
+    }
+    // Paso 2: Periodos anteriores — sin fecha ficticia: exige al menos una fecha
+    // real o la omisión explícita (UI-015).
+    if (currentStep == 2) {
+      return _selectedPeriodStarts.isNotEmpty || _skippedPeriodDates;
     }
     return true;
   }
 
-  Widget _buildCurrentStep(ThemeData theme) {
-    switch (_step) {
+  Widget _buildCurrentStep(ThemeData theme, int currentStep) {
+    final bright = theme.brightness;
+    final critical = LuaTokens.semanticCriticalOf(bright);
+    final warning = LuaTokens.semanticWarningOf(bright);
+
+    switch (currentStep) {
       case 0:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -297,33 +337,32 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               style: theme.textTheme.bodyLarge,
             ),
             const SizedBox(height: 16),
-            IncognitoTextField(
+            LuaTextField(
               controller: _nameCtrl,
-              decoration: const InputDecoration(
-                labelText: '¿Cómo te gustaría que te llame Lúa? (opcional)',
-                hintText: 'Ej. Sofi',
-              ),
+              label: '¿Cómo te gustaría que te llame Lúa? (opcional)',
+              hint: 'Ej. Sofi',
             ),
             const SizedBox(height: 20),
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: LuaColors.menstrual.background,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: LuaColors.menstrual.decorative),
+                color: critical.background,
+                borderRadius: LuaRadius.alertCard,
+                border: Border.all(color: critical.border ?? critical.on),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.health_and_safety_rounded,
-                          color: LuaColors.menstrual.accessibleText),
+                      Icon(Icons.health_and_safety_rounded, color: critical.on),
                       const SizedBox(width: 8),
-                      Text(
-                        'Aviso médico importante',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: LuaColors.menstrual.accessibleText,
+                      Expanded(
+                        child: Text(
+                          'Aviso médico importante',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            color: critical.on,
+                          ),
                         ),
                       ),
                     ],
@@ -331,15 +370,24 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   const SizedBox(height: 8),
                   Text(
                     'Lúa es una herramienta personal de autoconocimiento, registro y orientación educativa. No constituye un método anticonceptivo certificado para prevenir embarazos ni sustituye diagnósticos o consultas ginecológicas presenciales.',
-                    style: theme.textTheme.bodyMedium?.copyWith(color: LuaColors.inkPrimary),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurface,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
+                    activeColor: critical.on,
+                    checkColor: critical.background,
                     value: _disclaimerAccepted,
-                    onChanged: (v) => setState(() => _disclaimerAccepted = v ?? false),
-                    title: const Text(
+                    onChanged: (v) =>
+                        setState(() => _disclaimerAccepted = v ?? false),
+                    title: Text(
                       'Entiendo que Lúa no es un método anticonceptivo ni diagnóstico médico.',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -352,106 +400,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Tus últimos periodos', style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 8),
-            Text(
-              'Si vienes de Flo u otra app, agrega las fechas de inicio de tus últimos 3 a 6 periodos para arrancar con predicciones calibradas desde el primer día. Si no las recuerdas ahora, puedes continuar y agregarlas después desde la pantalla de Hoy.',
-              style: theme.textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 14),
-            if (_selectedPeriodStarts.isNotEmpty) ...[
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final iso in _selectedPeriodStarts)
-                    Chip(
-                      label: Text(LocalDateUtil.formatShortEs(iso)),
-                      onDeleted: () =>
-                          setState(() => _selectedPeriodStarts.remove(iso)),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-            ],
-            OutlinedButton.icon(
-              onPressed: _selectedPeriodStarts.length < 6 ? _pickPeriodDate : null,
-              icon: const Icon(Icons.add_circle_outline_rounded),
-              label: const Text('Agregar fecha de periodo anterior'),
-            ),
-            const SizedBox(height: 10),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('No recuerdo mis fechas ahora mismo'),
-              subtitle: const Text(
-                'Podrás agregar tu último periodo desde la pantalla de Hoy en cualquier momento.',
-              ),
-              value: _skippedPeriodDates,
-              onChanged: (v) => setState(() => _skippedPeriodDates = v),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Duración aproximada de tu sangrado: $_periodDuration días',
-              style: theme.textTheme.titleMedium,
-            ),
-            Slider(
-              value: _periodDuration.toDouble(),
-              min: 2,
-              max: 10,
-              divisions: 8,
-              label: '$_periodDuration días',
-              onChanged: (v) => setState(() => _periodDuration = v.round()),
-            ),
-          ],
-        );
-
-      case 2:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Duración habitual de tu ciclo', style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 8),
-            Text(
-              'Es el número de días desde el inicio de un periodo hasta el día antes del siguiente. Lúa irá ajustando este valor automáticamente con tus registros reales.',
-              style: theme.textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 18),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('No estoy segura (usar 28 días como punto de partida)'),
-              value: _unsureCycleLength,
-              onChanged: (v) => setState(() => _unsureCycleLength = v),
-            ),
-            if (!_unsureCycleLength) ...[
-              const SizedBox(height: 10),
-              Center(
-                child: Text(
-                  '$_cycleDuration días',
-                  style: theme.textTheme.displaySmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                  ),
-                ),
-              ),
-              Slider(
-                value: _cycleDuration.toDouble(),
-                min: 21,
-                max: 42,
-                divisions: 21,
-                label: '$_cycleDuration días',
-                onChanged: (v) => setState(() => _cycleDuration = v.round()),
-              ),
-            ],
-          ],
-        );
-
-      default:
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
             Text('¿Cuál es tu objetivo actual?', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 8),
             Text(
-              'Puedes cambiar este modo en cualquier momento desde tu Perfil.',
+              'Elegirlo primero nos permite adaptar las siguientes preguntas a tu etapa. Puedes cambiarlo después desde tu Perfil.',
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 14),
@@ -493,7 +445,12 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             _goalTile(
               UserGoalMode.embarazo,
               'Seguir un embarazo en curso',
-              'Acompañamiento semana a semana (1 a 40) y posparto.',
+              'Acompañamiento semana a semana (1 a 40) y guía clínica.',
+            ),
+            _goalTile(
+              UserGoalMode.posparto,
+              'Posparto y lactancia',
+              'Seguimiento de recuperación, loquios y retorno gradual del ciclo.',
             ),
             if (_goalMode == UserGoalMode.hormonalConPausa) ...[
               const SizedBox(height: 12),
@@ -530,6 +487,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             if (_goalMode == UserGoalMode.hormonalContinuo) ...[
               const SizedBox(height: 10),
               DropdownButtonFormField<String>(
+                isExpanded: true,
                 value: const ['minipildora', 'inyeccion_mensual', 'inyeccion_trimestral']
                         .contains(_contraceptiveMethod)
                     ? _contraceptiveMethod
@@ -546,6 +504,21 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 onChanged: (v) => setState(() => _contraceptiveMethod = v ?? 'minipildora'),
               ),
             ],
+            if (_goalMode == UserGoalMode.hormonalLargaDuracion) ...[
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                value: const ['implante', 'diu_hormonal'].contains(_contraceptiveMethod)
+                    ? _contraceptiveMethod
+                    : 'implante',
+                decoration: const InputDecoration(labelText: 'Dispositivo específico'),
+                items: const [
+                  DropdownMenuItem(value: 'implante', child: Text('Implante subdérmico')),
+                  DropdownMenuItem(value: 'diu_hormonal', child: Text('DIU hormonal')),
+                ],
+                onChanged: (v) => setState(() => _contraceptiveMethod = v ?? 'implante'),
+              ),
+            ],
             if (_goalMode == UserGoalMode.embarazo) ...[
               const SizedBox(height: 12),
               Text(
@@ -554,10 +527,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     : 'Elige la fecha real de tu última regla para calcular tu edad '
                         'gestacional; no se guarda ninguna fecha estimada sin tu '
                         'confirmación.',
-                style: theme.textTheme.bodySmall,
+                style: theme.textTheme.bodyMedium,
               ),
-              const SizedBox(height: 6),
-              OutlinedButton.icon(
+              const SizedBox(height: 8),
+              LuaButton.secondary(
+                icon: Icons.event_rounded,
+                expanded: true,
+                label: _pregnancyLmpConfirmed
+                    ? 'FUM confirmada: ${LocalDateUtil.formatShortEs(_pregnancyLmpIso)}'
+                    : 'Elegir fecha de última regla (FUM)',
                 onPressed: () async {
                   final picked = await showDatePicker(
                     context: context,
@@ -573,12 +551,143 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     });
                   }
                 },
-                icon: const Icon(Icons.event_rounded),
-                label: Text(
-                  _pregnancyLmpConfirmed
-                      ? 'FUM confirmada: ${LocalDateUtil.formatShortEs(_pregnancyLmpIso)}'
-                      : 'Elegir fecha de última regla (FUM)',
+              ),
+            ],
+            if (_goalMode == UserGoalMode.posparto) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Si deseas, indica la fecha de nacimiento de tu bebé para adaptar la guía de recuperación posparto (opcional).',
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 8),
+              LuaButton.secondary(
+                icon: Icons.child_friendly_rounded,
+                expanded: true,
+                label: _postpartumDeliveryIso != null
+                    ? 'Fecha de parto: ${LocalDateUtil.formatShortEs(_postpartumDeliveryIso!)}'
+                    : 'Elegir fecha de parto (opcional)',
+                onPressed: () async {
+                  final now = DateTime.now();
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: now.subtract(const Duration(days: 14)),
+                    firstDate: now.subtract(const Duration(days: 365)),
+                    lastDate: now,
+                    locale: const Locale('es'),
+                  );
+                  if (picked != null) {
+                    setState(() => _postpartumDeliveryIso = LocalDateUtil.toIso(picked));
+                  }
+                },
+              ),
+            ],
+          ],
+        );
+
+      case 2:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Tus últimos periodos', style: theme.textTheme.headlineSmall),
+            const SizedBox(height: 8),
+            Text(
+              'Si vienes de Flo u otra app, agrega las fechas de inicio de tus últimos 3 a 6 periodos para arrancar con predicciones calibradas desde el primer día. Si no las recuerdas ahora, puedes continuar y agregarlas después desde la pantalla de Hoy.',
+              style: theme.textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 14),
+            if (_selectedPeriodStarts.isNotEmpty) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final iso in _selectedPeriodStarts)
+                    Chip(
+                      label: Text(LocalDateUtil.formatShortEs(iso)),
+                      onDeleted: () =>
+                          setState(() => _selectedPeriodStarts.remove(iso)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
+            LuaButton.secondary(
+              onPressed: _selectedPeriodStarts.length < 6 ? _pickPeriodDate : null,
+              icon: Icons.add_circle_outline_rounded,
+              expanded: true,
+              label: 'Agregar fecha de periodo anterior',
+            ),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('No recuerdo mis fechas ahora mismo'),
+              subtitle: const Text(
+                'Podrás agregar tu último periodo desde la pantalla de Hoy en cualquier momento.',
+              ),
+              value: _skippedPeriodDates,
+              onChanged: (v) => setState(() {
+                _skippedPeriodDates = v;
+                if (v) {
+                  _selectedPeriodStarts.clear();
+                }
+              }),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Duración aproximada de tu sangrado: $_periodDuration días',
+              style: theme.textTheme.titleMedium,
+            ),
+            Slider(
+              value: _periodDuration.toDouble(),
+              min: 2,
+              max: 10,
+              divisions: 8,
+              label: '$_periodDuration días',
+              onChanged: (v) => setState(() => _periodDuration = v.round()),
+            ),
+            if (_hasPeriodOverlapWarning) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Nota: dos de las fechas agregadas están muy cerca; ajustaremos el fin automáticamente para evitar solapes.',
+                style: theme.textTheme.bodyMedium?.copyWith(color: warning.on),
+              ),
+            ],
+          ],
+        );
+
+      default:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Duración habitual de tu ciclo', style: theme.textTheme.headlineSmall),
+            const SizedBox(height: 8),
+            Text(
+              'Es el número de días desde el inicio de un periodo hasta el día antes del siguiente. Lúa irá ajustando este valor automáticamente con tus registros reales.',
+              style: theme.textTheme.bodyLarge,
+            ),
+            const SizedBox(height: 18),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('No estoy segura (usar 28 días como punto de partida)'),
+              value: _unsureCycleLength,
+              onChanged: (v) => setState(() => _unsureCycleLength = v),
+            ),
+            if (!_unsureCycleLength) ...[
+              const SizedBox(height: 10),
+              Center(
+                child: Text(
+                  '$_cycleDuration días',
+                  style: theme.textTheme.displaySmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
                 ),
+              ),
+              Slider(
+                value: _cycleDuration.toDouble(),
+                min: 21,
+                max: 42,
+                divisions: 21,
+                label: '$_cycleDuration días',
+                onChanged: (v) => setState(() => _cycleDuration = v.round()),
               ),
             ],
           ],
@@ -588,9 +697,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Widget _goalTile(UserGoalMode mode, String title, String subtitle) {
     final selected = _goalMode == mode;
+    final theme = Theme.of(context);
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
-      color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
+      color: selected ? theme.colorScheme.primaryContainer : null,
       child: RadioListTile<UserGoalMode>(
         value: mode,
         groupValue: _goalMode,
@@ -604,14 +714,30 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                 _contraceptiveMethod = 'minipildora';
               } else if (v == UserGoalMode.hormonalConPausa) {
                 _contraceptiveMethod = 'pastilla_combinada';
-              } else if (v == UserGoalMode.hormonalLargaDuracion) {
+              } else if (v == UserGoalMode.hormonalLargaDuracion &&
+                  !const ['implante', 'diu_hormonal'].contains(_contraceptiveMethod)) {
                 _contraceptiveMethod = 'implante';
               }
             });
           }
         },
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(subtitle),
+        title: Text(
+          title,
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: selected
+                ? theme.colorScheme.onPrimaryContainer
+                : theme.colorScheme.onSurface,
+          ),
+        ),
+        subtitle: Text(
+          subtitle,
+          style: TextStyle(
+            color: selected
+                ? theme.colorScheme.onPrimaryContainer.withValues(alpha: 0.85)
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
       ),
     );
   }

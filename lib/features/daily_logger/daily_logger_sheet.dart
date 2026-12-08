@@ -10,8 +10,11 @@ import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
 import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_bottom_sheet_frame.dart';
 import '../../core/ui/lua_button.dart';
 import '../../core/ui/lua_empty_state.dart';
+import '../../core/ui/lua_status_pill.dart';
+import '../../core/ui/lua_text_field.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import '../health_alerts/gynecological_pdf_service.dart';
@@ -56,6 +59,9 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   bool _loadingExisting = true;
   Timer? _badgeResetTimer;
   int _undoToken = 0;
+  String? _undoMessage;
+  VoidCallback? _undoAction;
+  Timer? _undoTimer;
 
   /// Intensidad y categoría por síntoma seleccionado (para persistir la
   /// intensidad de cada síntoma, no solo cólicos: UI-010).
@@ -313,26 +319,33 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     }
   }
 
-  /// Ofrece deshacer una eliminación o reemplazo (síntoma, intimidad o flujo).
+  /// Ofrece deshacer una eliminación o reemplazo dentro del propio sheet
+  /// (visible por encima del modal, nunca oculto detrás de un SnackBar).
   void _offerUndo({required String message, required VoidCallback onUndo}) {
     if (!mounted) return;
     _undoToken++;
     final token = _undoToken;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: const Duration(seconds: 4),
-          action: SnackBarAction(
-            label: 'Deshacer',
-            onPressed: () {
-              // Solo deshace la última acción ofrecida.
-              if (token == _undoToken) onUndo();
-            },
-          ),
-        ),
-      );
+    _undoTimer?.cancel();
+    setState(() {
+      _undoMessage = message;
+      _undoAction = () {
+        _undoTimer?.cancel();
+        if (mounted) {
+          setState(() {
+            _undoMessage = null;
+            _undoAction = null;
+          });
+        }
+        if (token == _undoToken) onUndo();
+      };
+    });
+    _undoTimer = Timer(const Duration(milliseconds: 4500), () {
+      if (!mounted || token != _undoToken) return;
+      setState(() {
+        _undoMessage = null;
+        _undoAction = null;
+      });
+    });
   }
 
   String _labelForSymptomCode(String code) {
@@ -352,30 +365,36 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     if (!mounted) return;
     final action = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        icon: Icon(
-          guidance.$1
-              ? Icons.local_hospital_rounded
-              : Icons.medical_information_rounded,
-          color: guidance.$1
-              ? LuaColors.menstrual.accessibleText
-              : LuaColors.pregnancyPostpartum.accessibleText,
-        ),
-        title: Text(
-          title ?? (guidance.$1 ? 'Señal de atención pronta' : 'Señal registrada'),
-        ),
-        content: Text(guidance.$2),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'report'),
-            child: const Text('Preparar informe'),
+      builder: (ctx) {
+        final bright = Theme.of(ctx).brightness;
+        final iconColor = guidance.$1
+            ? LuaTokens.semanticCriticalOf(bright).on
+            : LuaTokens.semanticWarningOf(bright).on;
+        return AlertDialog(
+          scrollable: true,
+          shape: RoundedRectangleBorder(borderRadius: LuaRadius.dialog),
+          icon: Icon(
+            guidance.$1
+                ? Icons.local_hospital_rounded
+                : Icons.medical_information_rounded,
+            color: iconColor,
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'ok'),
-            child: const Text('Entendido'),
+          title: Text(
+            title ?? (guidance.$1 ? 'Señal de atención pronta' : 'Señal registrada'),
           ),
-        ],
-      ),
+          content: Text(guidance.$2),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'report'),
+              child: const Text('Preparar informe'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'ok'),
+              child: const Text('Entendido'),
+            ),
+          ],
+        );
+      },
     );
     if (action != 'report' || !mounted) return;
     try {
@@ -793,8 +812,18 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     }
   }
 
-  Future<void> _saveIntimacy(String? protection) async {
+  Future<void> _saveIntimacy(
+    String? protection, {
+    String? prevLibido,
+    bool? prevOrgasm,
+    bool? prevPain,
+    bool? prevMissed,
+  }) async {
     final prevProtection = _selectedIntimacy;
+    final rollbackLibido = prevLibido ?? _libido;
+    final rollbackOrgasm = prevOrgasm ?? _hadOrgasm;
+    final rollbackPain = prevPain ?? _painDuringSex;
+    final rollbackMissed = prevMissed ?? _missedContraceptive;
     setState(() => _selectedIntimacy = protection);
     final ok = await _runSave(
       () async {
@@ -817,7 +846,15 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       successMsg: 'Intimidad guardada',
     );
     if (!ok) {
-      if (mounted) setState(() => _selectedIntimacy = prevProtection);
+      if (mounted) {
+        setState(() {
+          _selectedIntimacy = prevProtection;
+          _libido = rollbackLibido;
+          _hadOrgasm = rollbackOrgasm;
+          _painDuringSex = rollbackPain;
+          _missedContraceptive = rollbackMissed;
+        });
+      }
       return;
     }
     // Transición del olvido capturada ANTES de actualizar el flag persistido:
@@ -911,12 +948,18 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     final iso = LocalDateUtil.toIso(picked);
     if (iso == _dateIso || !mounted) return;
 
-    // Cancela el debounce pendiente de la fecha anterior ANTES de cambiar la
-    // fecha (bug: el timer disparaba tras el cambio y sobrescribía con campos
-    // ya limpiados las notas de la nueva fecha). También invalida cualquier
-    // deshacer ofrecido: restauraría datos en la fecha equivocada.
+    // Si había notas o TB pendientes de guardar para la fecha anterior,
+    // persistirlas ANTES de limpiar el estado y cambiar `_dateIso`.
+    final hadPendingBioSave = _bioSaveDebounce?.isActive ?? false;
     _bioSaveDebounce?.cancel();
+    if (hadPendingBioSave) {
+      try {
+        await _persistBioAndNotes();
+      } catch (_) {}
+    }
+    if (!mounted) return;
     _undoToken++;
+    _undoTimer?.cancel();
 
     // Resetea el estado visual antes de cargar la fecha elegida: nunca se
     // muestran datos de la fecha anterior (ni se pierden los ya guardados).
@@ -925,6 +968,8 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       _loadingExisting = true;
       _savedBadgeText = null;
       _savePhase = _SavePhase.oscioso;
+      _undoMessage = null;
+      _undoAction = null;
       _bleedingIntensity = 0;
       _isSpotting = false;
       _bleedingType = 'ninguno';
@@ -986,16 +1031,19 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   /// Escritura pura de notas/TB/LH sin tocar el estado visual: se usa también
   /// desde `dispose` para vaciar el debounce al cerrar la hoja.
   Future<void> _persistBioAndNotes() async {
-    final rawTemp = double.tryParse(_tempCtrl.text.replaceAll(',', '.').trim());
-    // Temperatura basal: dentro de rango se guarda; campo vacío se limpia;
-    // inválida NO sobrescribe el valor válido previo (Value.absent).
+    final trimmedTemp = _tempCtrl.text.trim();
+    // Temperatura basal: campo vacío limpia el valor; dentro de rango guarda;
+    // texto no numérico o fuera de rango NO sobrescribe un valor válido previo.
     final Value<double?> tempValue;
-    if (rawTemp == null) {
+    if (trimmedTemp.isEmpty) {
       tempValue = const Value(null);
-    } else if (rawTemp >= 34.5 && rawTemp <= 41.0) {
-      tempValue = Value(rawTemp);
     } else {
-      tempValue = const Value.absent();
+      final rawTemp = double.tryParse(trimmedTemp.replaceAll(',', '.'));
+      if (rawTemp != null && rawTemp >= 34.5 && rawTemp <= 41.0) {
+        tempValue = Value(rawTemp);
+      } else {
+        tempValue = const Value.absent();
+      }
     }
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await _db.into(_db.registrosDiarios).insertOnConflictUpdate(
@@ -1019,6 +1067,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     final hadPendingSave = _bioSaveDebounce?.isActive ?? false;
     _bioSaveDebounce?.cancel();
     _badgeResetTimer?.cancel();
+    _undoTimer?.cancel();
     if (hadPendingSave) {
       // La escritura usa la referencia estable `_db` y no depende del widget.
       unawaited(_persistBioAndNotes());
@@ -1061,6 +1110,21 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         intimidadVisible ||
         avanzadoVisible;
 
+    final bright = theme.brightness;
+    final menstrualColor =
+        LuaTokens.phaseOf(bright, LuaVisualPhase.menstrual).accessibleText;
+    final calmColor =
+        LuaTokens.phaseOf(bright, LuaVisualPhase.calmFollicular).accessibleText;
+    final fertileColor =
+        LuaTokens.phaseOf(bright, LuaVisualPhase.fertile).accessibleText;
+    final ovulationColor =
+        LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation).accessibleText;
+    final warningColor =
+        LuaTokens.phaseOf(bright, LuaVisualPhase.pregnancyPostpartum).accessibleText;
+    final successPalette = LuaTokens.semanticSuccessOf(bright);
+    final criticalPalette = LuaTokens.semanticCriticalOf(bright);
+    final neutralPalette = LuaTokens.semanticNeutralOf(bright);
+
     return DraggableScrollableSheet(
       initialChildSize: 0.86,
       minChildSize: 0.5,
@@ -1070,165 +1134,186 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         return Container(
           decoration: BoxDecoration(
             color: theme.scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            borderRadius: LuaRadius.sheetTop,
           ),
-          child: Column(
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 44,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.outline,
-                  borderRadius: BorderRadius.circular(99),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Registro rápido · ${LocalDateUtil.formatShortEs(_dateIso)}',
-                            style: theme.textTheme.titleLarge,
-                          ),
-                          // Estado del guardado anunciado también a lectores
-                          // de pantalla (liveRegion): carga, guardando,
-                          // guardado y error son visibles y audibles.
-                          if (saveStatusText.isNotEmpty)
-                            Semantics(
-                              liveRegion: true,
-                              child: Text(
-                                saveStatusText,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: _savePhase == _SavePhase.error
-                                      ? LuaColors.menstrual.accessibleText
-                                      : LuaColors.fertile.accessibleText,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                ExcludeSemantics(
+                  child: Container(
+                    width: 44,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.outline,
+                      borderRadius: BorderRadius.circular(99),
                     ),
-                    IconButton(
-                      tooltip: 'Cambiar la fecha del registro',
-                      icon: const Icon(Icons.edit_calendar_rounded),
-                      onPressed: _pickLoggerDate,
-                    ),
-                    IconButton(
-                      tooltip: 'Cerrar el registro',
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                child: IncognitoTextField(
-                  controller: _searchCtrl,
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search_rounded),
-                    hintText: 'Buscar síntoma, cólicos, flujo, anomalía...',
-                    isDense: true,
                   ),
                 ),
-              ),
-              Expanded(
-                // Bloquea interacciones hasta cargar el registro existente de la
-                // fecha (UI-001): evita que un toque temprano pise datos aún
-                // no leídos de la base con un estado visual incompleto.
-                child: AbsorbPointer(
-                  absorbing: _loadingExisting,
-                  child: ListView(
-                    controller: scrollController,
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
+                  child: Row(
                     children: [
-                    if (fq.isNotEmpty && !anyResult) ...[
-                      // Sin resultados (UI-007): sugerencias y limpieza, nunca
-                      // una lista vacía en silencio.
-                      LuaEmptyState(
-                        icon: Icons.search_off_rounded,
-                        title:
-                            'Sin resultados para "${_searchQuery.trim()}"',
-                        description:
-                            'Prueba con: cólicos, flujo, dolor, intimidad o temperatura.',
-                        action: LuaButton.text(
-                          label: 'Limpiar búsqueda',
-                          icon: Icons.clear_rounded,
-                          // Limpia también el texto visible del campo, no solo
-                          // el estado interno de búsqueda (bug reportado).
-                          onPressed: () => setState(() {
-                            _searchQuery = '';
-                            _searchCtrl.clear();
-                          }),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Registro rápido · ${LocalDateUtil.formatShortEs(_dateIso)}',
+                              style: theme.textTheme.titleLarge,
+                            ),
+                            if (saveStatusText.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              LuaStatusPill(
+                                text: saveStatusText,
+                                liveRegion: true,
+                                icon: _savePhase == _SavePhase.error
+                                    ? Icons.error_outline_rounded
+                                    : (_savePhase == _SavePhase.guardado
+                                        ? Icons.check_circle_outline_rounded
+                                        : null),
+                                foreground: _savePhase == _SavePhase.error
+                                    ? criticalPalette.on
+                                    : (_savePhase == _SavePhase.guardado
+                                        ? successPalette.on
+                                        : neutralPalette.on),
+                                background: _savePhase == _SavePhase.error
+                                    ? criticalPalette.background
+                                    : (_savePhase == _SavePhase.guardado
+                                        ? successPalette.background
+                                        : neutralPalette.background),
+                              ),
+                            ],
+                          ],
                         ),
-                        expanded: false,
                       ),
-                      const SizedBox(height: 18),
-                    ],
-                    if (sangradoVisible) ...[
-                      Text('Flujo menstrual y manchado', style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          _bounceChip(
-                            label: 'Sin sangrado',
-                            icon: Icons.block_rounded,
-                            selected: _bleedingIntensity == 0,
-                            color: LuaColors.calmFollicular.accessibleText,
-                            onTap: () => _saveBleeding(0),
-                          ),
-                          _bounceChip(
-                            label: 'Ligero',
-                            icon: Icons.water_drop_outlined,
-                            selected: _bleedingIntensity == 1,
-                            color: LuaColors.menstrual.accessibleText,
-                            onTap: () => _saveBleeding(1),
-                          ),
-                          _bounceChip(
-                            label: 'Medio',
-                            icon: Icons.water_drop_rounded,
-                            selected: _bleedingIntensity == 2,
-                            color: LuaColors.menstrual.accessibleText,
-                            onTap: () => _saveBleeding(2),
-                          ),
-                          _bounceChip(
-                            label: 'Abundante',
-                            icon: Icons.opacity_rounded,
-                            selected: _bleedingIntensity == 3,
-                            color: LuaColors.menstrual.accessibleText,
-                            onTap: () => _saveBleeding(3),
-                          ),
-                          _bounceChip(
-                            label: 'Muy abundante',
-                            icon: Icons.waves_rounded,
-                            selected: _bleedingIntensity == 4,
-                            color: LuaColors.menstrual.accessibleText,
-                            onTap: () => _saveBleeding(4),
-                          ),
-                        ],
+                      IconButton(
+                        tooltip: 'Cambiar la fecha del registro',
+                        icon: const Icon(Icons.edit_calendar_rounded),
+                        onPressed: _pickLoggerDate,
                       ),
-                      const SizedBox(height: 18),
+                      IconButton(
+                        tooltip: 'Cerrar el registro',
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
                     ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                  child: LuaTextField(
+                    controller: _searchCtrl,
+                    clearable: true,
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                    onCleared: () => setState(() => _searchQuery = ''),
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    hint: 'Buscar síntoma, cólicos, flujo, anomalía...',
+                  ),
+                ),
+                Expanded(
+                  // Bloquea interacciones hasta cargar el registro existente de la
+                  // fecha (UI-001): evita que un toque temprano pise datos aún
+                  // no leídos de la base con un estado visual incompleto.
+                  child: AbsorbPointer(
+                    absorbing: _loadingExisting,
+                    child: ListView(
+                      controller: scrollController,
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                      children: [
+                      if (fq.isNotEmpty && !anyResult) ...[
+                        // Sin resultados (UI-007): sugerencias y limpieza, nunca
+                        // una lista vacía en silencio.
+                        LuaEmptyState(
+                          icon: Icons.search_off_rounded,
+                          title:
+                              'Sin resultados para "${_searchQuery.trim()}"',
+                          description:
+                              'Prueba con: cólicos, flujo, dolor, intimidad o temperatura.',
+                          action: LuaButton.text(
+                            label: 'Limpiar búsqueda',
+                            icon: Icons.clear_rounded,
+                            onPressed: () => setState(() {
+                              _searchQuery = '';
+                              _searchCtrl.clear();
+                            }),
+                          ),
+                          expanded: false,
+                        ),
+                        const SizedBox(height: 18),
+                      ],
+                      if (sangradoVisible) ...[
+                        Text('Flujo menstrual y manchado', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            _bounceChip(
+                              label: 'Sin sangrado',
+                              icon: Icons.block_rounded,
+                              selected: _bleedingIntensity == 0,
+                              color: calmColor,
+                              onTap: () => _saveBleeding(0),
+                            ),
+                            _bounceChip(
+                              label: 'Ligero',
+                              icon: Icons.water_drop_outlined,
+                              selected: _bleedingIntensity == 1,
+                              color: menstrualColor,
+                              onTap: () => _saveBleeding(1),
+                            ),
+                            _bounceChip(
+                              label: 'Medio',
+                              icon: Icons.water_drop_rounded,
+                              selected: _bleedingIntensity == 2,
+                              color: menstrualColor,
+                              onTap: () => _saveBleeding(2),
+                            ),
+                            _bounceChip(
+                              label: 'Abundante',
+                              icon: Icons.opacity_rounded,
+                              selected: _bleedingIntensity == 3,
+                              color: menstrualColor,
+                              onTap: () => _saveBleeding(3),
+                            ),
+                            _bounceChip(
+                              label: 'Muy abundante',
+                              icon: Icons.waves_rounded,
+                              selected: _bleedingIntensity == 4,
+                              color: menstrualColor,
+                              onTap: () => _saveBleeding(4),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+                      ],
 
-                    // ── Síntomas (PLAN.md §5.4): escala de cólicos, síntomas
-                    // físicos con intensidad individual y anomalías.
-                    if (sintomasVisible) ...[
-                      Text('Síntomas', style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          const Text('Cólicos (0–10):'),
-                          Expanded(
-                            child: Slider(
+                      // ── Síntomas (PLAN.md §5.4): escala de cólicos, síntomas
+                      // físicos con intensidad individual y anomalías.
+                      if (sintomasVisible) ...[
+                        Text('Síntomas', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 6),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Cólicos (0–10)',
+                                    style: theme.textTheme.bodyMedium,
+                                  ),
+                                ),
+                                Text(
+                                  '$_crampIntensity/10',
+                                  style: theme.textTheme.labelLarge,
+                                ),
+                              ],
+                            ),
+                            Slider(
                               value: _crampIntensity.toDouble(),
                               min: 0,
                               max: 10,
@@ -1238,48 +1323,53 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                                   setState(() => _crampIntensity = v.round()),
                               onChangeEnd: (v) => _saveCrampSlider(v.round()),
                             ),
-                          ),
-                          Text('$_crampIntensity/10',
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700)),
-                        ],
-                      ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final p in _physicalOptions.where(
-                            (e) =>
-                                fq.isEmpty || _kSintomas.contains(fq) ||
-                                _fold(e.$2).contains(fq),
-                          ))
-                            _bounceChip(
-                              label: p.$2,
-                              icon: p.$3,
-                              selected: _selectedSymptoms.contains(p.$1),
-                              color: LuaColors.calmFollicular.accessibleText,
-                              onTap: () => _toggleSymptom(p.$1, 'fisico'),
-                            ),
-                        ],
-                      ),
-                      // Intensidad por síntoma seleccionado (UI-010): cada
-                      // síntoma físico activo muestra su propia escala.
-                      for (final p in _physicalOptions.where(
-                        (e) =>
-                            _selectedSymptoms.contains(e.$1) && e.$1 != 'colicos',
-                      ))
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  '${p.$2} (0–10):',
-                                  style: theme.textTheme.labelSmall,
-                                ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final p in _physicalOptions.where(
+                              (e) =>
+                                  fq.isEmpty || _kSintomas.contains(fq) ||
+                                  _fold(e.$2).contains(fq),
+                            ))
+                              _bounceChip(
+                                label: p.$2,
+                                icon: p.$3,
+                                selected: _selectedSymptoms.contains(p.$1),
+                                color: calmColor,
+                                onTap: () => _toggleSymptom(p.$1, 'fisico'),
                               ),
-                              Expanded(
-                                child: Slider(
+                          ],
+                        ),
+                        // Intensidad por síntoma seleccionado (UI-010): disposición
+                        // vertical para no comprimir el slider al 200 % de texto.
+                        for (final p in _physicalOptions.where(
+                          (e) =>
+                              _selectedSymptoms.contains(e.$1) && e.$1 != 'colicos',
+                        ))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${p.$2} (0–10)',
+                                        style: theme.textTheme.labelMedium,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${_symptomIntensity[p.$1] ?? 4}/10',
+                                      style: theme.textTheme.labelLarge,
+                                    ),
+                                  ],
+                                ),
+                                Slider(
                                   value:
                                       (_symptomIntensity[p.$1] ?? 4).toDouble(),
                                   min: 0,
@@ -1291,264 +1381,258 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                                   onChangeEnd: (v) =>
                                       _saveSymptomIntensity(p.$1, v.round()),
                                 ),
-                              ),
-                              Text(
-                                '${_symptomIntensity[p.$1] ?? 4}/10',
-                                style: theme.textTheme.labelSmall,
-                              ),
-                            ],
-                          ),
-                        ),
-                      const SizedBox(height: 18),
-                      Text('Anomalías y señales de salud',
-                          style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final a in _anomalyOptions.where(
-                            (e) =>
-                                fq.isEmpty || _kSintomas.contains(fq) ||
-                                _fold(e.$2).contains(fq),
-                          ))
-                            _bounceChip(
-                              label: a.$2,
-                              icon: a.$3,
-                              selected: _selectedSymptoms.contains(a.$1),
-                              color: LuaColors.menstrual.accessibleText,
-                              onTap: () =>
-                                  _toggleSymptom(a.$1, 'anomalia', intensity: 8),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
-                    ],
-
-                    // ── Ánimo (PLAN.md §5.4).
-                    if (animoVisible) ...[
-                      Text('Estado de ánimo', style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final m in _moodOptions.where(
-                            (e) =>
-                                fq.isEmpty || _kAnimo.contains(fq) ||
-                                _fold(e.$2).contains(fq),
-                          ))
-                            _bounceChip(
-                              label: m.$2,
-                              icon: m.$3,
-                              selected: _selectedSymptoms.contains(m.$1),
-                              color: LuaColors.ovulation.accessibleText,
-                              onTap: () => _toggleSymptom(m.$1, 'emocional'),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
-                    ],
-
-                    // ── Intimidad (PLAN.md §5.4) con libido explícita.
-                    if (intimidadVisible) ...[
-                      Text('Intimidad y protección', style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          if (goalMode.inheritsContraceptiveProtection)
-                            _bounceChip(
-                              label: 'Protección del perfil',
-                              icon: Icons.verified_user_rounded,
-                              selected: _selectedIntimacy == 'heredada_perfil',
-                              color: LuaColors.fertile.accessibleText,
-                              onTap: () => _saveIntimacy(
-                                _selectedIntimacy == 'heredada_perfil'
-                                    ? null
-                                    : 'heredada_perfil',
-                              ),
-                            ),
-                          _bounceChip(
-                            label: 'Con barrera (condón)',
-                            icon: Icons.shield_rounded,
-                            selected: _selectedIntimacy == 'barrera',
-                            color: LuaColors.fertile.accessibleText,
-                            onTap: () => _saveIntimacy(
-                              _selectedIntimacy == 'barrera' ? null : 'barrera',
+                              ],
                             ),
                           ),
-                          _bounceChip(
-                            label: 'Sin protección',
-                            icon: Icons.favorite_rounded,
-                            selected: _selectedIntimacy == 'sin_proteccion',
-                            color: LuaColors.menstrual.accessibleText,
-                            onTap: () => _saveIntimacy(
-                              _selectedIntimacy == 'sin_proteccion'
-                                  ? null
-                                  : 'sin_proteccion',
-                            ),
-                          ),
-                          _bounceChip(
-                            label: 'Coito interrumpido',
-                            icon: Icons.info_outline_rounded,
-                            selected: _selectedIntimacy == 'coito_interrumpido',
-                            color: LuaColors.pregnancyPostpartum.accessibleText,
-                            onTap: () => _saveIntimacy(
-                              _selectedIntimacy == 'coito_interrumpido'
-                                  ? null
-                                  : 'coito_interrumpido',
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (_selectedIntimacy != null) ...[
-                        const SizedBox(height: 8),
-                        // Libido (UI-011, PLAN.md §5.4): bajo/normal/alto/muy alto.
-                        DropdownButtonFormField<String>(
-                          isExpanded: true,
-                          value: const ['bajo', 'normal', 'alto', 'muy_alto']
-                                  .contains(_libido)
-                              ? _libido
-                              : 'normal',
-                          decoration:
-                              const InputDecoration(labelText: 'Nivel de libido'),
-                          items: const [
-                            DropdownMenuItem(value: 'bajo', child: Text('Bajo')),
-                            DropdownMenuItem(value: 'normal', child: Text('Normal')),
-                            DropdownMenuItem(value: 'alto', child: Text('Alto')),
-                            DropdownMenuItem(
-                              value: 'muy_alto',
-                              child: Text('Muy alto'),
-                            ),
-                          ],
-                          onChanged: (v) {
-                            setState(() => _libido = v ?? 'normal');
-                            _saveIntimacy(_selectedIntimacy);
-                          },
-                        ),
-                      ],
-                      if (_selectedIntimacy != null ||
-                          goalMode.isHormonalSuppressed) ...[
+                        const SizedBox(height: 18),
+                        Text('Anomalías y señales de salud',
+                            style: theme.textTheme.titleMedium),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
-                          runSpacing: 6,
+                          runSpacing: 8,
                           children: [
-                            FilterChip(
-                              label: const Text('Orgasmo'),
-                              selected: _hadOrgasm,
-                              onSelected: (v) {
-                                setState(() => _hadOrgasm = v);
-                                if (_selectedIntimacy != null) {
-                                  _saveIntimacy(_selectedIntimacy);
-                                }
-                              },
-                            ),
-                            FilterChip(
-                              label: const Text('Sequedad o dolor'),
-                              selected: _painDuringSex,
-                              onSelected: (v) {
-                                setState(() => _painDuringSex = v);
-                                if (_selectedIntimacy != null) {
-                                  _saveIntimacy(_selectedIntimacy);
-                                }
-                              },
-                            ),
-                            if (goalMode.isHormonalSuppressed)
-                              FilterChip(
-                                label: const Text('Olvido de toma'),
-                                selected: _missedContraceptive,
-                                onSelected: (v) {
-                                  setState(() => _missedContraceptive = v);
-                                  _saveIntimacy(_selectedIntimacy ?? 'heredada_perfil');
-                                },
+                            for (final a in _anomalyOptions.where(
+                              (e) =>
+                                  fq.isEmpty || _kSintomas.contains(fq) ||
+                                  _fold(e.$2).contains(fq),
+                            ))
+                              _bounceChip(
+                                label: a.$2,
+                                icon: a.$3,
+                                selected: _selectedSymptoms.contains(a.$1),
+                                color: menstrualColor,
+                                onTap: () =>
+                                    _toggleSymptom(a.$1, 'anomalia', intensity: 8),
                               ),
                           ],
                         ),
+                        const SizedBox(height: 18),
                       ],
-                      const SizedBox(height: 18),
-                    ],
-                    if (avanzadoVisible) ...[
-                      // Avanzado colapsado por defecto (UI-008): flujo cervical,
-                      // señales biológicas y notas viven aquí, fuera del camino
-                      // del registro común. La búsqueda lo expande sola.
-                      ExpansionTile(
-                        // La key cambia al coincidir la búsqueda: recrea el
-                        // tile expandido (initiallyExpanded solo aplica al
-                        // crear el elemento).
-                        key: ValueKey('avanzado-$avanzadoKeywordMatch'),
-                        initiallyExpanded: _advancedExpanded || avanzadoKeywordMatch,
-                        onExpansionChanged: (v) => _advancedExpanded = v,
-                        title: Text('Avanzado', style: theme.textTheme.titleMedium),
-                        subtitle: const Text(
-                          'Flujo cervical, temperatura basal, prueba LH y notas privadas',
+
+                      // ── Ánimo (PLAN.md §5.4).
+                      if (animoVisible) ...[
+                        Text('Estado de ánimo', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final m in _moodOptions.where(
+                              (e) =>
+                                  fq.isEmpty || _kAnimo.contains(fq) ||
+                                  _fold(e.$2).contains(fq),
+                            ))
+                              _bounceChip(
+                                label: m.$2,
+                                icon: m.$3,
+                                selected: _selectedSymptoms.contains(m.$1),
+                                color: ovulationColor,
+                                onTap: () => _toggleSymptom(m.$1, 'emocional'),
+                              ),
+                          ],
                         ),
-                        controlAffinity: ListTileControlAffinity.trailing,
-                        childrenPadding: EdgeInsets.zero,
-                        tilePadding: EdgeInsets.zero,
-                        children: [
+                        const SizedBox(height: 18),
+                      ],
+
+                      // ── Intimidad (PLAN.md §5.4) con libido explícita.
+                      if (intimidadVisible) ...[
+                        Text('Intimidad y protección', style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (goalMode.inheritsContraceptiveProtection)
+                              _bounceChip(
+                                label: 'Protección del perfil',
+                                icon: Icons.verified_user_rounded,
+                                selected: _selectedIntimacy == 'heredada_perfil',
+                                color: fertileColor,
+                                onTap: () => _saveIntimacy(
+                                  _selectedIntimacy == 'heredada_perfil'
+                                      ? null
+                                      : 'heredada_perfil',
+                                ),
+                              ),
+                            _bounceChip(
+                              label: 'Con barrera (condón)',
+                              icon: Icons.shield_rounded,
+                              selected: _selectedIntimacy == 'barrera',
+                              color: fertileColor,
+                              onTap: () => _saveIntimacy(
+                                _selectedIntimacy == 'barrera' ? null : 'barrera',
+                              ),
+                            ),
+                            _bounceChip(
+                              label: 'Sin protección',
+                              icon: Icons.favorite_rounded,
+                              selected: _selectedIntimacy == 'sin_proteccion',
+                              color: menstrualColor,
+                              onTap: () => _saveIntimacy(
+                                _selectedIntimacy == 'sin_proteccion'
+                                    ? null
+                                    : 'sin_proteccion',
+                              ),
+                            ),
+                            _bounceChip(
+                              label: 'Coito interrumpido',
+                              icon: Icons.info_outline_rounded,
+                              selected: _selectedIntimacy == 'coito_interrumpido',
+                              color: warningColor,
+                              onTap: () => _saveIntimacy(
+                                _selectedIntimacy == 'coito_interrumpido'
+                                    ? null
+                                    : 'coito_interrumpido',
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_selectedIntimacy != null) ...[
                           const SizedBox(height: 8),
-                          Text('Flujo cervical', style: theme.textTheme.titleMedium),
+                          // Libido (UI-011, PLAN.md §5.4): bajo/normal/alto/muy alto.
+                          DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            value: const ['bajo', 'normal', 'alto', 'muy_alto']
+                                    .contains(_libido)
+                                ? _libido
+                                : 'normal',
+                            decoration:
+                                const InputDecoration(labelText: 'Nivel de libido'),
+                            items: const [
+                              DropdownMenuItem(value: 'bajo', child: Text('Bajo')),
+                              DropdownMenuItem(value: 'normal', child: Text('Normal')),
+                              DropdownMenuItem(value: 'alto', child: Text('Alto')),
+                              DropdownMenuItem(
+                                value: 'muy_alto',
+                                child: Text('Muy alto'),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              final prev = _libido;
+                              setState(() => _libido = v ?? 'normal');
+                              _saveIntimacy(_selectedIntimacy, prevLibido: prev);
+                            },
+                          ),
+                        ],
+                        if (_selectedIntimacy != null ||
+                            goalMode.isHormonalSuppressed) ...[
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
-                            runSpacing: 8,
+                            runSpacing: 6,
                             children: [
-                              for (final item in const [
-                                ('seco', 'Seco'),
-                                ('pegajoso', 'Pegajoso'),
-                                ('cremoso', 'Cremoso'),
-                                ('acuoso', 'Acuoso'),
-                                ('clara_huevo', 'Clara de huevo'),
-                                ('anomalo', 'Inusual / picazón'),
-                              ])
-                                _bounceChip(
-                                  label: item.$2,
-                                  icon: item.$1 == 'clara_huevo' || item.$1 == 'acuoso'
-                                      ? Icons.auto_awesome_rounded
-                                      : (item.$1 == 'anomalo'
-                                          ? Icons.warning_amber_rounded
-                                          : Icons.water_drop_outlined),
-                                  selected: _selectedFluid == item.$1,
-                                  // Contraste AA (UI-040): el ámbar #D97706 con texto
-                                  // blanco no alcanza 4.5:1; se usa el accesible de
-                                  // la paleta de atención (#9A5508, 5.5:1).
-                                  color: item.$1 == 'anomalo'
-                                      ? LuaColors.pregnancyPostpartum.accessibleText
-                                      : LuaColors.fertile.accessibleText,
-                                  onTap: () => _saveFluid(item.$1),
+                              FilterChip(
+                                label: const Text('Orgasmo'),
+                                selected: _hadOrgasm,
+                                onSelected: (v) {
+                                  final prev = _hadOrgasm;
+                                  setState(() => _hadOrgasm = v);
+                                  _saveIntimacy(
+                                    _selectedIntimacy ?? 'heredada_perfil',
+                                    prevOrgasm: prev,
+                                  );
+                                },
+                              ),
+                              FilterChip(
+                                label: const Text('Sequedad o dolor'),
+                                selected: _painDuringSex,
+                                onSelected: (v) {
+                                  final prev = _painDuringSex;
+                                  setState(() => _painDuringSex = v);
+                                  _saveIntimacy(
+                                    _selectedIntimacy ?? 'heredada_perfil',
+                                    prevPain: prev,
+                                  );
+                                },
+                              ),
+                              if (goalMode.isHormonalSuppressed)
+                                FilterChip(
+                                  label: const Text('Olvido de toma'),
+                                  selected: _missedContraceptive,
+                                  onSelected: (v) {
+                                    final prev = _missedContraceptive;
+                                    setState(() => _missedContraceptive = v);
+                                    _saveIntimacy(
+                                      _selectedIntimacy ?? 'heredada_perfil',
+                                      prevMissed: prev,
+                                    );
+                                  },
                                 ),
                             ],
                           ),
-                          const SizedBox(height: 18),
-                          Text('Señales biológicas (TB y prueba LH)',
-                              style: theme.textTheme.titleMedium),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: IncognitoTextField(
+                        ],
+                        const SizedBox(height: 18),
+                      ],
+                      if (avanzadoVisible) ...[
+                        // Avanzado colapsado por defecto (UI-008): flujo cervical,
+                        // señales biológicas y notas viven aquí, fuera del camino
+                        // del registro común. La búsqueda lo expande sola.
+                        ExpansionTile(
+                          key: ValueKey('avanzado-$avanzadoKeywordMatch'),
+                          initiallyExpanded: _advancedExpanded || avanzadoKeywordMatch,
+                          onExpansionChanged: (v) => _advancedExpanded = v,
+                          title: Text('Avanzado', style: theme.textTheme.titleMedium),
+                          subtitle: const Text(
+                            'Flujo cervical, temperatura basal, prueba LH y notas privadas',
+                          ),
+                          controlAffinity: ListTileControlAffinity.trailing,
+                          childrenPadding: EdgeInsets.zero,
+                          tilePadding: EdgeInsets.zero,
+                          children: [
+                            const SizedBox(height: 8),
+                            Text('Flujo cervical', style: theme.textTheme.titleMedium),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final item in const [
+                                  ('seco', 'Seco'),
+                                  ('pegajoso', 'Pegajoso'),
+                                  ('cremoso', 'Cremoso'),
+                                  ('acuoso', 'Acuoso'),
+                                  ('clara_huevo', 'Clara de huevo'),
+                                  ('anomalo', 'Inusual / picazón'),
+                                ])
+                                  _bounceChip(
+                                    label: item.$2,
+                                    icon: item.$1 == 'clara_huevo' || item.$1 == 'acuoso'
+                                        ? Icons.auto_awesome_rounded
+                                        : (item.$1 == 'anomalo'
+                                            ? Icons.warning_amber_rounded
+                                            : Icons.water_drop_outlined),
+                                    selected: _selectedFluid == item.$1,
+                                    color: item.$1 == 'anomalo'
+                                        ? warningColor
+                                        : fertileColor,
+                                    onTap: () => _saveFluid(item.$1),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 18),
+                            Text('Señales biológicas (TB y prueba LH)',
+                                style: theme.textTheme.titleMedium),
+                            const SizedBox(height: 8),
+                            LayoutBuilder(
+                              builder: (ctx, constraints) {
+                                final stackVertically = constraints.maxWidth < 340 ||
+                                    MediaQuery.textScalerOf(ctx).scale(14) > 19;
+                                final tempField = IncognitoTextField(
                                   controller: _tempCtrl,
                                   keyboardType: const TextInputType.numberWithOptions(
                                       decimal: true),
                                   decoration: InputDecoration(
                                     labelText: 'Temp. basal (°C)',
                                     hintText: '36.45',
-                                    // Error inline de temperatura (UI-006): la
-                                    // persistencia nunca guarda un valor inválido.
                                     errorText: _tempErrorText,
                                   ),
                                   onChanged: (_) {
                                     _validateTempField();
                                     _scheduleBioAndNotesSave();
                                   },
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: DropdownButtonFormField<String>(
+                                );
+                                final lhField = DropdownButtonFormField<String>(
                                   isExpanded: true,
                                   value: const [
                                     'ninguno',
@@ -1573,30 +1657,52 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                                     setState(() => _lhResult = v ?? 'ninguno');
                                     _saveBioAndNotes();
                                   },
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          IncognitoTextField(
-                            controller: _notesCtrl,
-                            maxLines: 3,
-                            decoration: const InputDecoration(
-                              labelText: 'Notas privadas (teclado incógnito activo)',
-                              hintText: 'Anota cualquier detalle de hoy...',
+                                );
+                                if (stackVertically) {
+                                  return Column(
+                                    children: [
+                                      tempField,
+                                      const SizedBox(height: 12),
+                                      lhField,
+                                    ],
+                                  );
+                                }
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(child: tempField),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: lhField),
+                                  ],
+                                );
+                              },
                             ),
-                            onChanged: (_) => _scheduleBioAndNotesSave(),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
-                    ],
-                    SizedBox(height: MediaQuery.of(context).viewInsets.bottom + 16),
-                    ],
+                            const SizedBox(height: 16),
+                            IncognitoTextField(
+                              controller: _notesCtrl,
+                              maxLines: 3,
+                              decoration: const InputDecoration(
+                                labelText: 'Notas privadas (teclado incógnito activo)',
+                                hintText: 'Anota cualquier detalle de hoy...',
+                              ),
+                              onChanged: (_) => _scheduleBioAndNotesSave(),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+                      ],
+                      SizedBox(height: MediaQuery.of(context).viewInsets.bottom + 16),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+                if (_undoMessage != null && _undoAction != null)
+                  LuaInlineUndoBar(
+                    message: _undoMessage!,
+                    onUndo: _undoAction!,
+                  ),
+              ],
+            ),
           ),
         );
       },
@@ -1610,16 +1716,18 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     required Color color,
     required VoidCallback onTap,
   }) {
+    final onSelectedColor =
+        color.computeLuminance() > 0.45 ? LuaColors.inkPrimary : Colors.white;
     final chip = FilterChip(
-      avatar: Icon(icon, size: 17, color: selected ? Colors.white : color),
+      avatar: Icon(icon, size: 17, color: selected ? onSelectedColor : color),
       label: Text(label),
       selected: selected,
       selectedColor: color,
       labelStyle: TextStyle(
-        color: selected ? Colors.white : null,
+        color: selected ? onSelectedColor : null,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
       ),
-      checkmarkColor: Colors.white,
+      checkmarkColor: onSelectedColor,
       onSelected: (_) => onTap(),
     );
     // Movimiento reducido (UI-014): preferencia de la usuaria O del sistema;

@@ -88,13 +88,16 @@ class _DailyStoriesCarouselState extends State<DailyStoriesCarousel> {
     if (ordered.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
 
+    final labelLineHeight = MediaQuery.textScalerOf(context).scale(14) * 1.35;
+    final carouselHeight = (62 + 8 + labelLineHeight + 6).clamp(98.0, 148.0);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('Historias para ti hoy', style: theme.textTheme.titleMedium),
         const SizedBox(height: 10),
         SizedBox(
-          height: 98,
+          height: carouselHeight,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: ordered.length,
@@ -108,7 +111,7 @@ class _DailyStoriesCarouselState extends State<DailyStoriesCarousel> {
                 borderRadius: BorderRadius.circular(18),
                 onTap: () => _openStoryViewer(context, item, ringColor),
                 child: SizedBox(
-                  width: 78,
+                  width: 82,
                   child: Column(
                     children: [
                       Container(
@@ -173,79 +176,84 @@ class _StoryViewerDialogState extends State<_StoryViewerDialog> {
     final theme = Theme.of(context);
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Padding(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                for (var i = 0; i < widget.story.slides.length; i++)
-                  Expanded(
-                    child: Container(
-                      height: 4,
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(99),
-                        color: i <= _index
-                            ? widget.accentColor
-                            : widget.accentColor.withValues(alpha: 0.2),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  for (var i = 0; i < widget.story.slides.length; i++)
+                    Expanded(
+                      child: Container(
+                        height: 4,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(99),
+                          color: i <= _index
+                              ? widget.accentColor
+                              : widget.accentColor.withValues(alpha: 0.2),
+                        ),
                       ),
                     ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Text(slide.title, style: theme.textTheme.titleLarge),
+              const SizedBox(height: 10),
+              Text(slide.body, style: theme.textTheme.bodyLarge),
+              // CTA contextual (UI-036): en el último slide de la historia de
+              // cólicos se ofrece pasar directamente al modo alivio guiado.
+              if (_index + 1 == widget.story.slides.length &&
+                  widget.story.triggerSymptom == 'colicos') ...[
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      final navigator = Navigator.of(context);
+                      navigator.pop();
+                      navigator.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CrampsReliefScreen(),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.self_improvement_rounded, size: 20),
+                    label: const Text('Alivio guiado para cólicos'),
                   ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            Text(slide.title, style: theme.textTheme.titleLarge),
-            const SizedBox(height: 10),
-            Text(slide.body, style: theme.textTheme.bodyLarge),
-            // CTA contextual (UI-036): en el último slide de la historia de
-            // cólicos se ofrece pasar directamente al modo alivio guiado.
-            if (_index + 1 == widget.story.slides.length &&
-                widget.story.triggerSymptom == 'colicos') ...[
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    final navigator = Navigator.of(context);
-                    navigator.pop();
-                    navigator.push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const CrampsReliefScreen(),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.self_improvement_rounded, size: 20),
-                  label: const Text('Alivio guiado para cólicos'),
                 ),
+              ],
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (_index > 0)
+                    TextButton(
+                      onPressed: () => setState(() => _index--),
+                      child: const Text('Anterior'),
+                    ),
+                  FilledButton(
+                    onPressed: () {
+                      if (_index + 1 < widget.story.slides.length) {
+                        setState(() => _index++);
+                      } else {
+                        Navigator.pop(context);
+                      }
+                    },
+                    child: Text(
+                      _index + 1 < widget.story.slides.length ? 'Siguiente' : 'Cerrar',
+                    ),
+                  ),
+                ],
               ),
             ],
-            const SizedBox(height: 20),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (_index > 0)
-                  TextButton(
-                    onPressed: () => setState(() => _index--),
-                    child: const Text('Anterior'),
-                  ),
-                FilledButton(
-                  onPressed: () {
-                    if (_index + 1 < widget.story.slides.length) {
-                      setState(() => _index++);
-                    } else {
-                      Navigator.pop(context);
-                    }
-                  },
-                  child: Text(
-                    _index + 1 < widget.story.slides.length ? 'Siguiente' : 'Cerrar',
-                  ),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );

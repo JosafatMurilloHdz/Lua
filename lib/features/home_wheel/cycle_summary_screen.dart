@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/app_config.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
 import '../../core/ui/lua_alert_card.dart';
 import '../../core/ui/lua_button.dart';
 import '../../core/ui/lua_section_header.dart';
@@ -22,6 +23,7 @@ class CycleSummaryScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final bright = theme.brightness;
     final todayIso = ref.watch(todayIsoProvider);
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final analysis = ref.watch(cycleAnalysisProvider);
@@ -29,6 +31,7 @@ class CycleSummaryScreen extends ConsumerWidget {
     final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
     final periods = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
     final hasOpenPeriod = periods.any((p) => p.fechaFin == null);
+    final ovulationPal = LuaTokens.phaseOf(bright, LuaVisualPhase.ovulation);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Resumen del ciclo')),
@@ -76,16 +79,15 @@ class CycleSummaryScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 24),
 
-          // Gráfica ilustrativa de las 4 curvas hormonales (oculta en modo
-          // anticonceptivo hormonal): vive aquí, fuera de la vista principal.
-          const LuaSectionHeader(title: 'Curvas hormonales de referencia'),
-          const SizedBox(height: 8),
-          HormoneCurvesReferenceCard(
-            goalMode: goalMode,
-            cycleDay: today.cycleDayNumber ?? 1,
-            cycleLength: analysis.estimatedCycleLength,
-          ),
-          const SizedBox(height: 24),
+          // Gráfica ilustrativa de las 4 curvas hormonales (solo si aplica al modo).
+          if (HormoneCurvesReferenceCard.shouldShowForMode(goalMode)) ...[
+            HormoneCurvesReferenceCard(
+              goalMode: goalMode,
+              cycleDay: today.cycleDayNumber ?? 1,
+              cycleLength: analysis.estimatedCycleLength,
+            ),
+            const SizedBox(height: 24),
+          ],
 
           const LuaSectionHeader(title: 'Tus números'),
           const SizedBox(height: 8),
@@ -168,14 +170,14 @@ class CycleSummaryScreen extends ConsumerWidget {
             const LuaSectionHeader(title: 'Conocimiento de mamas'),
             const SizedBox(height: 8),
             Card(
-              color: LuaColors.ovulation.background,
+              color: ovulationPal.background,
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(Icons.favorite_rounded,
-                        color: LuaColors.ovulation.accessibleText),
+                        color: ovulationPal.accessibleText),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
@@ -184,14 +186,15 @@ class CycleSummaryScreen extends ConsumerWidget {
                           Text(
                             'Ventana cómoda de conocimiento de mamas (días 7–10)',
                             style: theme.textTheme.titleMedium?.copyWith(
-                              color: LuaColors.ovulation.accessibleText,
+                              color: ovulationPal.accessibleText,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             'En estos días suele bajar la sensibilidad hormonal. Familiarizarte con el aspecto y textura habituales de tu tejido mamario ayuda a notar cualquier cambio nuevo y comentarlo en consulta.',
-                            style: theme.textTheme.bodyMedium
-                                ?.copyWith(color: LuaColors.inkPrimary),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurface,
+                            ),
                           ),
                         ],
                       ),
@@ -241,7 +244,7 @@ class CycleSummaryScreen extends ConsumerWidget {
   }
 
   /// Gestión de periodo desde el resumen: si hay periodo abierto ofrece
-  /// cerrarlo hoy o registrar flujo; si no, inicia el periodo hoy.
+  /// cerrarlo hoy, editar su fecha de inicio o registrar flujo; si no, inicia hoy.
   Future<void> _handlePeriodAction(
     BuildContext context,
     WidgetRef ref,
@@ -270,16 +273,25 @@ class CycleSummaryScreen extends ConsumerWidget {
                   style: Theme.of(ctx).textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 16),
-                FilledButton.icon(
+                LuaButton.primary(
                   onPressed: () => Navigator.pop(ctx, 'close_today'),
-                  icon: const Icon(Icons.check_circle_outline_rounded),
-                  label: const Text('Mi periodo terminó hoy'),
+                  icon: Icons.check_circle_outline_rounded,
+                  expanded: true,
+                  label: 'Mi periodo terminó hoy',
                 ),
                 const SizedBox(height: 8),
-                OutlinedButton.icon(
+                LuaButton.secondary(
+                  onPressed: () => Navigator.pop(ctx, 'edit_start'),
+                  icon: Icons.edit_calendar_rounded,
+                  expanded: true,
+                  label: 'Cambiar fecha de inicio',
+                ),
+                const SizedBox(height: 8),
+                LuaButton.tonal(
                   onPressed: () => Navigator.pop(ctx, 'log_flow'),
-                  icon: const Icon(Icons.water_drop_outlined),
-                  label: const Text('Registrar flujo o síntomas de hoy'),
+                  icon: Icons.water_drop_outlined,
+                  expanded: true,
+                  label: 'Registrar flujo o síntomas de hoy',
                 ),
               ],
             ),
@@ -297,6 +309,36 @@ class CycleSummaryScreen extends ConsumerWidget {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Periodo cerrado hoy.')),
           );
+        }
+      } else if (choice == 'edit_start' && context.mounted) {
+        final now = DateTime.now();
+        DateTime initial;
+        try {
+          initial = LocalDateUtil.parseUtc(openPeriod.fechaInicio);
+        } catch (_) {
+          initial = now;
+        }
+        if (initial.isAfter(now)) initial = now;
+        final picked = await showDatePicker(
+          context: context,
+          initialDate: initial,
+          firstDate: now.subtract(const Duration(days: 365)),
+          lastDate: now,
+          locale: const Locale('es'),
+          helpText: 'Fecha de inicio del periodo',
+        );
+        if (picked != null) {
+          await ref.read(periodDomainServiceProvider).updatePeriodDates(
+                periodId: openPeriod.idPeriodo,
+                startDateIso: LocalDateUtil.toIso(picked),
+                endDateIso: openPeriod.fechaFin,
+              );
+          _silentCriticalBackup(ref);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Fecha de inicio actualizada.')),
+            );
+          }
         }
       } else if (choice == 'log_flow' && context.mounted) {
         await showModalBottomSheet<void>(

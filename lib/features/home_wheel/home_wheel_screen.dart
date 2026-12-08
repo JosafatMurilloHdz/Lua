@@ -11,6 +11,8 @@ import '../../core/security/android_widget_service.dart';
 import '../../core/theme/lua_tokens.dart';
 import '../../core/ui/lua_alert_card.dart';
 import '../../core/ui/lua_button.dart';
+import '../../core/ui/lua_confirm_dialog.dart';
+import '../../core/ui/lua_progress_dialog.dart';
 import '../cloud_sync/google_drive_backup_service.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import '../daily_logger/daily_logger_sheet.dart';
@@ -282,35 +284,28 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
   /// Acceso secundario "Informe": genera y comparte el informe ginecológico
   /// PDF offline (mismo flujo que Mi Cuerpo, con confirmación previa).
   Future<void> _openGynecologicalReport() async {
-    final proceed = await showDialog<bool>(
+    final proceed = await showLuaConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Informe ginecológico'),
-        content: const Text(
+      title: 'Informe ginecológico',
+      message:
           'Se genera en tu teléfono un PDF con tus periodos, síntomas y '
           'anomalías de los últimos 6 meses, listo para compartir con tu '
-          'médica. El archivo se borra en cuanto cierras la hoja de compartir.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Generar PDF'),
-          ),
-        ],
-      ),
+          'médica. El archivo temporal se limpia automáticamente después de compartirlo.',
+      confirmLabel: 'Generar PDF',
+      icon: Icons.picture_as_pdf_outlined,
     );
-    if (proceed != true) return;
+    if (!proceed || !mounted) return;
     try {
-      await GynecologicalPdfService(
-        biometricLockService: ref.read(biometricLockServiceProvider),
-      ).exportAndShareFromDatabase(
-        db: ref.read(appDatabaseProvider),
-        analysis: ref.read(cycleAnalysisProvider),
-        monthsRange: 6,
+      await showLuaProgressDialog<void>(
+        context: context,
+        message: 'Generando tu informe ginecológico…',
+        task: () => GynecologicalPdfService(
+          biometricLockService: ref.read(biometricLockServiceProvider),
+        ).exportAndShareFromDatabase(
+          db: ref.read(appDatabaseProvider),
+          analysis: ref.read(cycleAnalysisProvider),
+          monthsRange: 6,
+        ),
       );
     } catch (_) {
       if (mounted) {
@@ -516,73 +511,80 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                     },
                     child: Padding(
                       padding: const EdgeInsets.all(42),
-                      // El contenido central escala hacia abajo con texto del
-                      // sistema grande (Fase 4: reflow sin overflow).
+                      // El contenido central envuelve texto antes de escalar hacia
+                      // abajo con texto grande (evita encoger frases largas a una línea).
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              LocalDateUtil.formatDayMonthEs(inspectedStatus.dateIso),
-                              style: theme.textTheme.labelLarge,
-                            ),
-                            // La línea del día solo aparece si el título no la
-                            // incluye ya (los días tranquilos traen
-                            // "Día X del ciclo · Sin pendientes hoy").
-                            if (inspectedStatus.cycleDayNumber != null &&
-                                !inspectedStatus.primaryTitle.contains(
-                                    'Día ${inspectedStatus.cycleDayNumber} del ciclo')) ...[
-                              const SizedBox(height: 2),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: (ringDimension - 84).clamp(140.0, 240.0),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
                               Text(
-                                'Día ${inspectedStatus.cycleDayNumber} del ciclo',
-                                style: theme.textTheme.labelSmall,
+                                LocalDateUtil.formatDayMonthEs(inspectedStatus.dateIso),
+                                style: theme.textTheme.labelLarge,
                               ),
-                            ],
-                            const SizedBox(height: 6),
-                            Text(
-                              inspectedStatus.primaryTitle,
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.headlineSmall,
-                            ),
-                          const SizedBox(height: 6),
-                          if (inspectedStatus.probabilityLabel !=
-                              PregnancyProbabilityLabel.oculta)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primaryContainer,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                // Fertilidad estimada en una sola pill (UI-027):
-                                // el título del anillo ya no la duplica.
-                                'Fertilidad estimada: ${inspectedStatus.probabilityLabel.displayEs.toLowerCase()}',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  color: theme.colorScheme.onPrimaryContainer,
+                              // La línea del día solo aparece si el título no la
+                              // incluye ya (los días tranquilos traen
+                              // "Día X del ciclo · Sin pendientes hoy").
+                              if (inspectedStatus.cycleDayNumber != null &&
+                                  !inspectedStatus.primaryTitle.contains(
+                                      'Día ${inspectedStatus.cycleDayNumber} del ciclo')) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Día ${inspectedStatus.cycleDayNumber} del ciclo',
+                                  style: theme.textTheme.labelSmall,
                                 ),
+                              ],
+                              const SizedBox(height: 6),
+                              Text(
+                                inspectedStatus.primaryTitle,
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.headlineSmall,
                               ),
-                            ),
-                          if (_ringDayOffset == 0 &&
-                              analysis.daysUntilNextPeriod != null &&
-                              inspectedStatus.kind != CycleDayKind.confirmedPeriod) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              analysis.daysUntilNextPeriod == 0
-                                  ? 'Periodo previsto hoy'
-                                  : analysis.daysUntilNextPeriod == 1
-                                      ? 'Siguiente periodo mañana'
-                                      : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.labelSmall,
-                            ),
-                          ],
-                        ],
-                      ),
+                              const SizedBox(height: 6),
+                              if (inspectedStatus.probabilityLabel !=
+                                  PregnancyProbabilityLabel.oculta)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primaryContainer,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    // Fertilidad estimada en una sola pill (UI-027):
+                                    // el título del anillo ya no la duplica.
+                                    'Fertilidad estimada: ${inspectedStatus.probabilityLabel.displayEs.toLowerCase()}',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: theme.colorScheme.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                              if (_ringDayOffset == 0 &&
+                                  analysis.daysUntilNextPeriod != null &&
+                                  inspectedStatus.kind != CycleDayKind.confirmedPeriod) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  analysis.daysUntilNextPeriod == 0
+                                      ? 'Periodo previsto hoy'
+                                      : analysis.daysUntilNextPeriod == 1
+                                          ? 'Siguiente periodo mañana'
+                                          : 'Siguiente periodo en ${analysis.daysUntilNextPeriod} días',
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.labelSmall,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -602,7 +604,11 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
               IconButton(
                 tooltip: 'Día anterior',
                 icon: const Icon(Icons.chevron_left_rounded),
-                onPressed: () => setState(() => _ringDayOffset -= 1),
+                onPressed: _ringDayOffset > -60
+                    ? () => setState(
+                          () => _ringDayOffset = (_ringDayOffset - 1).clamp(-60, 90),
+                        )
+                    : null,
               ),
               IconButton(
                 tooltip: 'Volver a hoy',
@@ -614,7 +620,11 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
               IconButton(
                 tooltip: 'Día siguiente',
                 icon: const Icon(Icons.chevron_right_rounded),
-                onPressed: () => setState(() => _ringDayOffset += 1),
+                onPressed: _ringDayOffset < 90
+                    ? () => setState(
+                          () => _ringDayOffset = (_ringDayOffset + 1).clamp(-60, 90),
+                        )
+                    : null,
               ),
             ],
           ),
