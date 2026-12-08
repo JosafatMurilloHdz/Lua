@@ -22,12 +22,58 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   bool _annualView = false;
   int _selectedYear = DateTime.now().year;
 
-  List<DateTime> _buildMonthsRange() {
-    final now = DateTime.now();
+  /// Rango de meses estable durante la sesión (se recalcula al cambiar la fecha
+  /// del sistema) para poder asociar claves globales y posicionar el scroll.
+  late List<DateTime> _months;
+
+  /// Controlador y claves por mes para desplazar la vista al mes correcto.
+  final ScrollController _monthsScrollController = ScrollController();
+  final Map<String, GlobalKey> _monthKeys = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _months = _buildMonthsRange(DateTime.now());
+    // Posiciona la vista en el mes de la fecha actual tras el primer layout:
+    // el rango abarca 6 meses hacia atrás y, sin este posicionamiento, la lista
+    // arrancaba en su offset 0 (p. ej. junio 2026 al abrir en diciembre 2026).
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _scrollToMonthOf(_selectedDateIso),
+    );
+  }
+
+  @override
+  void dispose() {
+    _monthsScrollController.dispose();
+    super.dispose();
+  }
+
+  List<DateTime> _buildMonthsRange(DateTime now) {
     // 6 meses hacia atrás hasta 3 meses hacia adelante (proyección máxima 3 meses)
     return List<DateTime>.generate(
       10,
       (index) => DateTime(now.year, now.month - 6 + index, 1),
+    );
+  }
+
+  GlobalKey _keyForMonth(DateTime monthStart) {
+    return _monthKeys.putIfAbsent(
+      '${monthStart.year}-${monthStart.month}',
+      () => GlobalKey(),
+    );
+  }
+
+  /// Desplaza el scroll hasta el mes que contiene [dateIso]: sin animación en
+  /// el posicionamiento inicial y con transición suave para la acción "Hoy".
+  void _scrollToMonthOf(String dateIso, {bool animated = false}) {
+    final monthStart = DateTime.parse('${dateIso}T00:00:00');
+    final monthContext = _keyForMonth(monthStart).currentContext;
+    if (monthContext == null) return;
+    Scrollable.ensureVisible(
+      monthContext,
+      alignment: 0.0,
+      duration: animated ? const Duration(milliseconds: 350) : Duration.zero,
+      curve: Curves.easeOutCubic,
     );
   }
 
@@ -41,6 +87,23 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     final intimacyEvents = ref.watch(intimacyEventsProvider).valueOrNull ?? const [];
     final fluids = ref.watch(fluidsProvider).valueOrNull ?? const [];
     final symptoms = ref.watch(symptomsProvider).valueOrNull ?? const [];
+
+    // Sigue a "Hoy" si cambia la fecha del sistema (medianoche/reanudación),
+    // pero solo cuando la usuaria tenía hoy seleccionado: si está explorando
+    // otro mes, no se le desplaza la vista por la fuerza.
+    ref.listen<String>(todayIsoProvider, (previous, next) {
+      if (previous == null || previous == next) return;
+      final hadTodaySelected = _selectedDateIso == previous;
+      if (!hadTodaySelected) return;
+      setState(() {
+        _months = _buildMonthsRange(DateTime.now());
+        _selectedDateIso = next;
+        _selectedYear = DateTime.now().year;
+      });
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _scrollToMonthOf(next),
+      );
+    });
 
     final sortedPeriods = [...input.periods]
       ..sort((a, b) => LocalDateUtil.compare(a.startDateIso, b.startDateIso));
@@ -56,7 +119,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         );
 
     final selectedStatus = evalFast(_selectedDateIso);
-    final months = _buildMonthsRange();
+    final months = _months;
     final isFutureSelected = LocalDateUtil.compare(_selectedDateIso, todayIso) > 0;
     final canConfirmPeriod = !isFutureSelected &&
         input.goalMode != UserGoalMode.embarazo &&
@@ -76,10 +139,15 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
           ),
           TextButton.icon(
             onPressed: () {
+              final today = LocalDateUtil.todayIso();
               setState(() {
-                _selectedDateIso = todayIso;
+                _annualView = false;
+                _selectedDateIso = today;
                 _selectedYear = DateTime.now().year;
               });
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => _scrollToMonthOf(today, animated: true),
+              );
             },
             icon: const Icon(Icons.today_rounded, size: 18),
             label: const Text('Hoy'),
@@ -95,57 +163,79 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     year: _selectedYear,
                     evaluateDate: evalFast,
                     onTapMonth: (month) {
+                      // Conserva el día seleccionado si pertenece al mes
+                      // abierto; en otro caso usa el día 1 del mes.
+                      final selected =
+                          DateTime.parse('${_selectedDateIso}T00:00:00');
+                      final keepDay =
+                          selected.year == _selectedYear && selected.month == month;
+                      final targetIso = LocalDateUtil.toIso(DateTime(
+                        _selectedYear,
+                        month,
+                        keepDay ? selected.day : 1,
+                      ));
                       setState(() {
-                        _selectedDateIso =
-                            LocalDateUtil.toIso(DateTime(_selectedYear, month, 1));
+                        _selectedDateIso = targetIso;
                         _annualView = false;
                       });
-                    },
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    itemCount: months.length,
-                    itemBuilder: (context, index) {
-                      return _MonthBlock(
-                        monthStart: months[index],
-                        selectedDateIso: _selectedDateIso,
-                        onSelectDate: (iso) => setState(() => _selectedDateIso = iso),
-                        evaluateDate: evalFast,
-                        dailyLogs: dailyLogs,
-                        intimacyEvents: intimacyEvents,
-                        fluids: fluids,
-                        symptoms: symptoms,
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _scrollToMonthOf(targetIso, animated: true),
                       );
                     },
+                  )
+                : ListView(
+                    controller: _monthsScrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    // Construcción no perezosa deliberada (10 meses): garantiza
+                    // que el mes actual exista desde el primer layout y pueda
+                    // posicionarse con Scrollable.ensureVisible.
+                    children: [
+                      for (final monthStart in months)
+                        _MonthBlock(
+                          key: _keyForMonth(monthStart),
+                          monthStart: monthStart,
+                          selectedDateIso: _selectedDateIso,
+                          onSelectDate: (iso) =>
+                              setState(() => _selectedDateIso = iso),
+                          evaluateDate: evalFast,
+                          dailyLogs: dailyLogs,
+                          intimacyEvents: intimacyEvents,
+                          fluids: fluids,
+                          symptoms: symptoms,
+                        ),
+                    ],
                   ),
           ),
-          _SelectedDayDetailCard(
-            dateIso: _selectedDateIso,
-            status: selectedStatus,
-            confidence: summary.confidence,
-            canConfirmPeriod: canConfirmPeriod,
-            onOpenDailyLogger: () {
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => DailyLoggerSheet(initialDateIso: _selectedDateIso),
-              );
-            },
-            onConfirmPeriodStart: () async {
-              await ref
-                  .read(periodDomainServiceProvider)
-                  .startPeriod(startDateIso: _selectedDateIso);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(_selectedDateIso)}.',
-                    ),
-                  ),
+          Semantics(
+            liveRegion: true,
+            child: _SelectedDayDetailCard(
+              dateIso: _selectedDateIso,
+              status: selectedStatus,
+              confidence: summary.confidence,
+              canConfirmPeriod: canConfirmPeriod,
+              onOpenDailyLogger: () {
+                showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => DailyLoggerSheet(initialDateIso: _selectedDateIso),
                 );
-              }
-            },
+              },
+              onConfirmPeriodStart: () async {
+                await ref
+                    .read(periodDomainServiceProvider)
+                    .startPeriod(startDateIso: _selectedDateIso);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Inicio de periodo guardado para ${LocalDateUtil.formatShortEs(_selectedDateIso)}.',
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
           ),
         ],
       ),
@@ -331,6 +421,7 @@ class _LegendChip extends StatelessWidget {
 
 class _MonthBlock extends StatelessWidget {
   const _MonthBlock({
+    super.key,
     required this.monthStart,
     required this.selectedDateIso,
     required this.onSelectDate,
