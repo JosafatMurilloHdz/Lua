@@ -29,9 +29,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   bool _disclaimerAccepted = false;
 
   /// Fechas YYYY-MM-DD de inicio de los últimos periodos (1 a 6) para calibración inmediata.
-  final List<String> _selectedPeriodStarts = [
-    LocalDateUtil.addDays(LocalDateUtil.todayIso(), -10),
-  ];
+  /// Sin periodo ficticio precargado: una fecha inventada corrompería las
+  /// proyecciones desde el primer día (UI-015).
+  final List<String> _selectedPeriodStarts = [];
+
+  /// Permite continuar sin fechas cuando la usuaria no las recuerda; podrá
+  /// agregar su último periodo desde "Hoy" en cualquier momento.
+  bool _skippedPeriodDates = false;
 
   int _periodDuration = 5;
   int _cycleDuration = 28;
@@ -40,6 +44,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   String _contraceptiveMethod = 'pastilla_combinada';
   int _packCurrentDay = 1; // Día actual del blíster/paquete (1..28)
   String _pregnancyLmpIso = LocalDateUtil.addDays(LocalDateUtil.todayIso(), -42);
+
+  /// La FUM del embarazo debe elegirse explícitamente: no se persiste una
+  /// fecha ficticia como edad gestacional real.
+  bool _pregnancyLmpConfirmed = false;
+
+  /// Bloqueo de reentrada (UI-017): un doble toque no duplica periodos,
+  /// embarazos ni configuraciones anticonceptivas.
+  bool _finishing = false;
 
   Future<void> _pickPeriodDate() async {
     final now = DateTime.now();
@@ -75,62 +87,100 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   Future<void> _finishOnboarding() async {
+    // Bloqueo de reentrada: mientras se guarda no se acepta otro toque ni el
+    // botón reenvía la escritura (UI-017).
+    if (_finishing) return;
+    _finishing = true;
+    setState(() {});
+
     final db = ref.read(appDatabaseProvider);
     final domain = ref.read(periodDomainServiceProvider);
-    final profile = await db.ensureDefaultProfile();
 
-    await (db.update(db.perfilUsuaria)..where((t) => t.id.equals(profile.id))).write(
-      PerfilUsuariaCompanion(
-        nombreApodo: Value(_nameCtrl.text.trim()),
-        modoObjetivo: Value(_goalMode.toDb()),
-        duracionCicloBase: Value(_unsureCycleLength ? 28 : _cycleDuration),
-        duracionSangradoBase: Value(_periodDuration),
-        onboardingCompletado: const Value(true),
-        avisoMedicoAceptado: const Value(true),
-      ),
-    );
+    try {
+      final profile = await db.ensureDefaultProfile();
 
-    if (_goalMode != UserGoalMode.embarazo && _goalMode != UserGoalMode.posparto) {
-      for (final startIso in _selectedPeriodStarts) {
-        final endIso = LocalDateUtil.addDays(startIso, _periodDuration - 1);
-        final isFutureEnd = LocalDateUtil.compare(endIso, LocalDateUtil.todayIso()) > 0;
-        await domain.startPeriod(
-          startDateIso: startIso,
-          endDateIso: isFutureEnd ? null : endIso,
+      // Guardado final transaccional (UI-016): perfil, periodos, método
+      // anticonceptivo y embarazo se confirman juntos (drift anida la
+      // transacción del servicio de periodos como savepoint) o no se confirma
+      // nada, sin estados a medias si algo falla a mitad del asistente.
+      await db.transaction(() async {
+        await (db.update(db.perfilUsuaria)
+                ..where((t) => t.id.equals(profile.id)))
+            .write(
+          PerfilUsuariaCompanion(
+            nombreApodo: Value(_nameCtrl.text.trim()),
+            modoObjetivo: Value(_goalMode.toDb()),
+            duracionCicloBase: Value(_unsureCycleLength ? 28 : _cycleDuration),
+            duracionSangradoBase: Value(_periodDuration),
+            onboardingCompletado: const Value(true),
+            avisoMedicoAceptado: const Value(true),
+          ),
+        );
+
+        if (_goalMode != UserGoalMode.embarazo &&
+            _goalMode != UserGoalMode.posparto) {
+          for (final startIso in _selectedPeriodStarts) {
+            final endIso = LocalDateUtil.addDays(startIso, _periodDuration - 1);
+            final isFutureEnd =
+                LocalDateUtil.compare(endIso, LocalDateUtil.todayIso()) > 0;
+            await domain.startPeriod(
+              startDateIso: startIso,
+              endDateIso: isFutureEnd ? null : endIso,
+            );
+          }
+        }
+
+        if (_goalMode.inheritsContraceptiveProtection) {
+          final packStartIso =
+              _goalMode == UserGoalMode.hormonalConPausa
+                  ? LocalDateUtil.addDays(
+                      LocalDateUtil.todayIso(), -(_packCurrentDay - 1))
+                  : LocalDateUtil.todayIso();
+          await db.into(db.configuracionAnticonceptivo).insert(
+                ConfiguracionAnticonceptivoCompanion.insert(
+                  metodo: _goalMode == UserGoalMode.diuCobre
+                      ? 'diu_cobre'
+                      : _contraceptiveMethod,
+                  fechaInicio: packStartIso,
+                  diasActivos:
+                      Value(_goalMode == UserGoalMode.hormonalConPausa ? 21 : 28),
+                  diasPausa:
+                      Value(_goalMode == UserGoalMode.hormonalConPausa ? 7 : 0),
+                  ventanaOlvidoHoras:
+                      Value(_contraceptiveMethod == 'minipildora' ? 3 : 24),
+                ),
+              );
+        }
+
+        if (_goalMode == UserGoalMode.embarazo) {
+          await db.into(db.seguimientoEmbarazo).insert(
+                SeguimientoEmbarazoCompanion.insert(
+                  fumReferencia: _pregnancyLmpIso,
+                  etapa: const Value('gestacion'),
+                ),
+              );
+        }
+      });
+
+      if (mounted) {
+        // Si la usuaria llegó desde un toque de widget, conserva la intención:
+        // abre el registro rápido justo después de completar el asistente.
+        context.go(widget.finishOpensLogger ? '/hoy?openLogger=1' : '/hoy');
+      }
+    } catch (_) {
+      // Sin estados a medias: la transacción revirtió y el flag de onboarding
+      // sigue en false, así que la usuaria puede reintentar sin duplicados.
+      _finishing = false;
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No se pudo completar tu configuración. Tus datos no quedaron a medias; inténtalo de nuevo.',
+            ),
+          ),
         );
       }
-    }
-
-    if (_goalMode.inheritsContraceptiveProtection) {
-      final packStartIso = _goalMode == UserGoalMode.hormonalConPausa
-          ? LocalDateUtil.addDays(LocalDateUtil.todayIso(), -(_packCurrentDay - 1))
-          : LocalDateUtil.todayIso();
-      await db.into(db.configuracionAnticonceptivo).insert(
-            ConfiguracionAnticonceptivoCompanion.insert(
-              metodo: _goalMode == UserGoalMode.diuCobre
-                  ? 'diu_cobre'
-                  : _contraceptiveMethod,
-              fechaInicio: packStartIso,
-              diasActivos: Value(_goalMode == UserGoalMode.hormonalConPausa ? 21 : 28),
-              diasPausa: Value(_goalMode == UserGoalMode.hormonalConPausa ? 7 : 0),
-              ventanaOlvidoHoras: Value(_contraceptiveMethod == 'minipildora' ? 3 : 24),
-            ),
-          );
-    }
-
-    if (_goalMode == UserGoalMode.embarazo) {
-      await db.into(db.seguimientoEmbarazo).insert(
-            SeguimientoEmbarazoCompanion.insert(
-              fumReferencia: _pregnancyLmpIso,
-              etapa: const Value('gestacion'),
-            ),
-          );
-    }
-
-    if (mounted) {
-      // Si la usuaria llegó desde un toque de widget, conserva la intención:
-      // abre el registro rápido justo después de completar el asistente.
-      context.go(widget.finishOpensLogger ? '/hoy?openLogger=1' : '/hoy');
     }
   }
 
@@ -180,7 +230,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   if (_step > 0) ...[
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: () => setState(() => _step--),
+                        // Bloqueado mientras se guarda (UI-017).
+                        onPressed: _finishing
+                            ? null
+                            : () => setState(() => _step--),
                         child: const Text('Atrás'),
                       ),
                     ),
@@ -189,7 +242,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   Expanded(
                     flex: 2,
                     child: FilledButton(
-                      onPressed: _canProceed()
+                      // Doble toque no reenvía el guardado (UI-017).
+                      onPressed: _canProceed() && !_finishing
                           ? () {
                               if (_step < 3) {
                                 setState(() => _step++);
@@ -198,7 +252,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               }
                             }
                           : null,
-                      child: Text(_step < 3 ? 'Continuar' : 'Empezar a usar Lúa'),
+                      child: _finishing
+                          ? const SizedBox(
+                              height: 20,
+                              width: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Text(_step < 3 ? 'Continuar' : 'Empezar a usar Lúa'),
                     ),
                   ),
                 ],
@@ -212,6 +272,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   bool _canProceed() {
     if (_step == 0) return _disclaimerAccepted;
+    // Paso de periodos: sin fecha ficticia — se requiere al menos una fecha
+    // real o la omisión explícita (UI-015).
+    if (_step == 1) {
+      return _selectedPeriodStarts.isNotEmpty || _skippedPeriodDates;
+    }
+    // Paso de objetivo: el embarazo exige una FUM elegida explícitamente.
+    if (_step == 3) {
+      return _goalMode != UserGoalMode.embarazo || _pregnancyLmpConfirmed;
+    }
     return true;
   }
 
@@ -286,30 +355,41 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             Text('Tus últimos periodos', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 8),
             Text(
-              'Si vienes de Flo u otra app, agrega las fechas de inicio de tus últimos 3 a 6 periodos para arrancar con predicciones calibradas desde el primer día.',
+              'Si vienes de Flo u otra app, agrega las fechas de inicio de tus últimos 3 a 6 periodos para arrancar con predicciones calibradas desde el primer día. Si no las recuerdas ahora, puedes continuar y agregarlas después desde la pantalla de Hoy.',
               style: theme.textTheme.bodyLarge,
             ),
             const SizedBox(height: 14),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final iso in _selectedPeriodStarts)
-                  Chip(
-                    label: Text(LocalDateUtil.formatShortEs(iso)),
-                    onDeleted: _selectedPeriodStarts.length > 1
-                        ? () => setState(() => _selectedPeriodStarts.remove(iso))
-                        : null,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
+            if (_selectedPeriodStarts.isNotEmpty) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final iso in _selectedPeriodStarts)
+                    Chip(
+                      label: Text(LocalDateUtil.formatShortEs(iso)),
+                      onDeleted: () =>
+                          setState(() => _selectedPeriodStarts.remove(iso)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
             OutlinedButton.icon(
               onPressed: _selectedPeriodStarts.length < 6 ? _pickPeriodDate : null,
               icon: const Icon(Icons.add_circle_outline_rounded),
               label: const Text('Agregar fecha de periodo anterior'),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('No recuerdo mis fechas ahora mismo'),
+              subtitle: const Text(
+                'Podrás agregar tu último periodo desde la pantalla de Hoy en cualquier momento.',
+              ),
+              value: _skippedPeriodDates,
+              onChanged: (v) => setState(() => _skippedPeriodDates = v),
+            ),
+            const SizedBox(height: 12),
             Text(
               'Duración aproximada de tu sangrado: $_periodDuration días',
               style: theme.textTheme.titleMedium,
@@ -468,6 +548,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             ],
             if (_goalMode == UserGoalMode.embarazo) ...[
               const SizedBox(height: 12),
+              Text(
+                _pregnancyLmpConfirmed
+                    ? 'Confirmaremos tu edad gestacional desde esta fecha.'
+                    : 'Elige la fecha real de tu última regla para calcular tu edad '
+                        'gestacional; no se guarda ninguna fecha estimada sin tu '
+                        'confirmación.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 6),
               OutlinedButton.icon(
                 onPressed: () async {
                   final picked = await showDatePicker(
@@ -478,11 +567,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     locale: const Locale('es'),
                   );
                   if (picked != null) {
-                    setState(() => _pregnancyLmpIso = LocalDateUtil.toIso(picked));
+                    setState(() {
+                      _pregnancyLmpIso = LocalDateUtil.toIso(picked);
+                      _pregnancyLmpConfirmed = true;
+                    });
                   }
                 },
                 icon: const Icon(Icons.event_rounded),
-                label: Text('Fecha última regla (FUM): ${LocalDateUtil.formatShortEs(_pregnancyLmpIso)}'),
+                label: Text(
+                  _pregnancyLmpConfirmed
+                      ? 'FUM confirmada: ${LocalDateUtil.formatShortEs(_pregnancyLmpIso)}'
+                      : 'Elegir fecha de última regla (FUM)',
+                ),
               ),
             ],
           ],
