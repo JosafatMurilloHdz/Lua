@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_config.dart';
 import '../../core/database/database_provider.dart';
+import '../../core/router/quick_logger_request.dart';
 import '../../core/security/android_widget_service.dart';
 import '../../core/theme/lua_theme.dart';
 import '../cloud_sync/google_drive_backup_service.dart';
@@ -41,6 +42,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
   late final AnimationController _todayPulseController;
   bool _checkedOtaOnce = false;
   bool _openedInitialLogger = false;
+  bool _loggerSheetOpen = false;
   String? _lastWidgetSyncSignature;
 
   /// Desplazamiento en días respecto a hoy al girar el anillo táctilmente (0 = hoy).
@@ -86,12 +88,20 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
   void _maybeOpenInitialLogger() {
     if (!widget.openLoggerOnStart || _openedInitialLogger || !mounted) return;
     _openedInitialLogger = true;
+    _openLoggerSheetOnce();
+  }
+
+  /// Abre el registro rápido una sola vez: si ya hay una hoja abierta no apila
+  /// otra (apertura idempotente para deep links de widgets y reintentos).
+  void _openLoggerSheetOnce() {
+    if (!mounted || _loggerSheetOpen) return;
+    _loggerSheetOpen = true;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => const DailyLoggerSheet(),
-    );
+    ).whenComplete(() => _loggerSheetOpen = false);
   }
 
   Future<void> _silentOtaCheck() async {
@@ -253,6 +263,12 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     final isDark = theme.brightness == Brightness.dark;
     final reducedMotion = profile?.animacionesReducidas ?? false;
     _syncTodayPulseAnimation(!reducedMotion);
+
+    // Solicitudes externas del registro rápido (deep link de widgets): cada
+    // evento nuevo abre la hoja una sola vez, sin apilar duplicados.
+    ref.listen<int>(quickLoggerRequestProvider, (previous, next) {
+      if (next > (previous ?? 0)) _openLoggerSheetOnce();
+    });
 
     // Sincronizar widget nativo de Android solo cuando cambia el contenido real (fuera del build)
     if (profile != null) {

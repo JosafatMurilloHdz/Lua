@@ -149,6 +149,37 @@ class AppDatabase extends _$AppDatabase {
     return (select(perfilUsuaria)..where((t) => t.id.equals(id))).getSingle();
   }
 
+  /// Devuelve true si existe al menos un hecho clínico de la usuaria
+  /// (periodos, registros diarios, fluidos, intimidad, síntomas/anomalías,
+  /// embarazo o anticoncepción). Solo lectura: no crea datos ficticios.
+  Future<bool> hasAnyUserData() async {
+    final row = await customSelect(
+      'SELECT (SELECT COUNT(*) FROM periodos_confirmados) + '
+      '(SELECT COUNT(*) FROM registros_diarios) + '
+      '(SELECT COUNT(*) FROM fluidos_registrados) + '
+      '(SELECT COUNT(*) FROM eventos_intimidad) + '
+      '(SELECT COUNT(*) FROM sintomas_y_anomalias) + '
+      '(SELECT COUNT(*) FROM seguimiento_embarazo) + '
+      '(SELECT COUNT(*) FROM configuracion_anticonceptivo) AS total',
+    ).getSingle();
+    return row.read<int>('total') > 0;
+  }
+
+  /// Reconcilia el flag de onboarding con los datos existentes: una base
+  /// restaurada de una versión anterior puede tener historial clínico real con
+  /// `onboarding_completado = 0`, lo que reenviaba a una usuaria con registros
+  /// de vuelta al asistente inicial (incluido al tocar los widgets de Android).
+  Future<PerfilUsuariaData> reconcileOnboardingWithExistingData() async {
+    final profile = await ensureDefaultProfile();
+    if (profile.onboardingCompletado) return profile;
+    if (!await hasAnyUserData()) return profile;
+    final updated = await (update(perfilUsuaria)
+          ..where((t) => t.id.equals(profile.id)))
+        .write(const PerfilUsuariaCompanion(onboardingCompletado: Value(true)));
+    if (updated == 0) return profile;
+    return profile.copyWith(onboardingCompletado: true);
+  }
+
   /// Borra todos los datos locales de la usuaria dentro de una sola transacción atómica,
   /// recreando el perfil base antes de cerrar la transacción para que ningún stream quede en 0 filas.
   Future<void> wipeAllUserData() async {

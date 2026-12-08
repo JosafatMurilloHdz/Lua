@@ -39,6 +39,9 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingSafResult: MethodChannel.Result? = null
     private var pendingSafExportBytes: ByteArray? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
+    private var widgetChannel: MethodChannel? = null
+    private var dartWidgetChannelReady = false
+    private var pendingWidgetLoggerRequest = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +50,36 @@ class MainActivity : FlutterFragmentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
+        // Arranque en frío desde un toque de widget: el intent lua://daily-logger
+        // se guarda como solicitud pendiente que Dart consume al inicializarse,
+        // garantizando la apertura del registro aunque el deep link automático
+        // no llegue al enrutador.
+        if (isDailyLoggerIntent(intent)) {
+            pendingWidgetLoggerRequest = true
+        }
+    }
+
+    /// Deep link de los widgets de pantalla de inicio (lua://daily-logger).
+    private fun isDailyLoggerIntent(intent: Intent?): Boolean {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return false
+        val data = intent.data ?: return false
+        if (data.scheme != "lua") return false
+        return data.host == "daily-logger" ||
+            data.path == "/daily-logger" ||
+            data.path == "/open/daily-logger"
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Arranque en caliente desde un toque de widget (launchMode=singleTop):
+        // reenvía la solicitud a Dart para abrir el registro sin duplicar pantallas.
+        if (isDailyLoggerIntent(intent)) {
+            if (dartWidgetChannelReady) {
+                widgetChannel?.invokeMethod("openDailyLogger", null)
+            } else {
+                pendingWidgetLoggerRequest = true
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -252,18 +285,31 @@ class MainActivity : FlutterFragmentActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIDGET_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "updateWidget" -> {
-                        val headline = call.argument<String>("headline") ?: "Lúa"
-                        val subtext = call.argument<String>("subtext") ?: "Toca para registrar hoy"
-                        LuaWidgetStore.saveAndRefresh(applicationContext, headline, subtext)
-                        result.success(true)
-                    }
-                    else -> result.notImplemented()
+        val widgetCh = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            WIDGET_CHANNEL
+        )
+        widgetChannel = widgetCh
+        widgetCh.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "updateWidget" -> {
+                    val headline = call.argument<String>("headline") ?: "Lúa"
+                    val subtext = call.argument<String>("subtext") ?: "Toca para registrar hoy"
+                    LuaWidgetStore.saveAndRefresh(applicationContext, headline, subtext)
+                    result.success(true)
                 }
+                "consumePendingLoggerRequest" -> {
+                    // Dart confirma que su receptor de deep links está listo:
+                    // marca el canal como vivo y entrega la solicitud pendiente
+                    // del arranque en frío (toque de widget), si la hay.
+                    dartWidgetChannelReady = true
+                    val pending = pendingWidgetLoggerRequest
+                    pendingWidgetLoggerRequest = false
+                    result.success(pending)
+                }
+                else -> result.notImplemented()
             }
+        }
     }
 
     override fun onRequestPermissionsResult(

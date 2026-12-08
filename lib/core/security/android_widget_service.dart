@@ -5,7 +5,9 @@ import '../../features/cycle_engine/models/cycle_models.dart';
 /// Actualiza los widgets nativos de pantalla de inicio de Android (2x2 y 4x1)
 /// en menos de 1 segundo tras guardar cambios, respetando el modo discreto.
 class AndroidWidgetService {
-  static const MethodChannel _channel = MethodChannel('app.luaciclo.android/widget');
+  /// Canal compartido con la capa nativa: envía actualizaciones de contenido y
+  /// recibe solicitudes de apertura del registro (deep link de los widgets).
+  static const MethodChannel channel = MethodChannel('app.luaciclo.android/widget');
 
   static Future<void> syncFromAnalysis({
     required CycleAnalysisSummary analysis,
@@ -50,7 +52,7 @@ class AndroidWidgetService {
     required String subtext,
   }) async {
     try {
-      await _channel.invokeMethod<bool>('updateWidget', {
+      await channel.invokeMethod<bool>('updateWidget', {
         'headline': headline,
         'subtext': subtext,
       });

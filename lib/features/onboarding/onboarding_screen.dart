@@ -13,7 +13,11 @@ import '../cycle_engine/models/cycle_models.dart';
 /// Asistente inicial rápido (< 2 minutos) optimizado para usuarias que migran desde Flo.
 /// Incluye el aviso médico explícito obligatorio y captura táctil de los últimos 3 a 6 periodos.
 class OnboardingScreen extends ConsumerStatefulWidget {
-  const OnboardingScreen({super.key});
+  const OnboardingScreen({super.key, this.finishOpensLogger = false});
+
+  /// Cuando el asistente proviene de un deep link de widget
+  /// ('/onboarding?openLogger=1'), abre el registro rápido al terminar.
+  final bool finishOpensLogger;
 
   @override
   ConsumerState<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -124,7 +128,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
 
     if (mounted) {
-      context.go('/hoy');
+      // Si la usuaria llegó desde un toque de widget, conserva la intención:
+      // abre el registro rápido justo después de completar el asistente.
+      context.go(widget.finishOpensLogger ? '/hoy?openLogger=1' : '/hoy');
     }
   }
 

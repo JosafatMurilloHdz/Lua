@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -8,29 +9,43 @@ import '../../features/home_wheel/home_wheel_screen.dart';
 import '../../features/onboarding/onboarding_screen.dart';
 import '../../features/profile/profile_screen.dart';
 
-GoRouter buildLuaRouter({required bool onboardingCompleted}) {
-  final defaultRoute = onboardingCompleted ? '/hoy' : '/onboarding';
+/// Enrutador principal de Lúa, reactivo al estado de onboarding.
+///
+/// `onboardingCompleted` se recibe como [ValueListenable] (no como un bool
+/// fijo) para que el redirect consulte el estado vigente en cada evaluación y
+/// GoRouter reevalúe los redirects cuando el perfil cambia en disco. Antes el
+/// valor se capturaba una sola vez al construir el router y los deep links de
+/// los widgets reenviaban a una usuaria con registros de vuelta al onboarding.
+GoRouter buildLuaRouter({required ValueListenable<bool> onboardingCompleted}) {
+  String defaultRoute() => onboardingCompleted.value ? '/hoy' : '/onboarding';
   return GoRouter(
-    initialLocation: defaultRoute,
+    initialLocation: defaultRoute(),
+    refreshListenable: onboardingCompleted,
     redirect: (context, state) {
+      final completed = onboardingCompleted.value;
       final uri = state.uri;
       final isWidgetLogger = uri.host == 'daily-logger' ||
           uri.path == '/daily-logger' ||
           uri.path == '/open/daily-logger';
       if (isWidgetLogger) {
-        return onboardingCompleted ? '/hoy?openLogger=1' : '/onboarding';
+        // Conserva la intención del widget aunque falte el onboarding:
+        // '/onboarding?openLogger=1' abre el registro al terminar el asistente.
+        return completed ? '/hoy?openLogger=1' : '/onboarding?openLogger=1';
       }
       if (uri.path == '/' || uri.path.isEmpty) {
-        return defaultRoute;
+        return defaultRoute();
       }
       return null;
     },
-    errorBuilder: (context, state) =>
-        onboardingCompleted ? const HomeWheelScreen() : const OnboardingScreen(),
+    errorBuilder: (context, state) => onboardingCompleted.value
+        ? const HomeWheelScreen()
+        : const OnboardingScreen(),
     routes: [
       GoRoute(
         path: '/onboarding',
-        builder: (context, state) => const OnboardingScreen(),
+        builder: (context, state) => OnboardingScreen(
+          finishOpensLogger: state.uri.queryParameters['openLogger'] == '1',
+        ),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {

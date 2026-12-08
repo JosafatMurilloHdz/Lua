@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +7,8 @@ import 'package:go_router/go_router.dart';
 import 'core/database/app_database.dart';
 import 'core/database/database_provider.dart';
 import 'core/router/app_router.dart';
+import 'core/router/quick_logger_request.dart';
+import 'core/security/android_widget_service.dart';
 import 'core/security/biometric_lock_service.dart';
 import 'core/security/local_key_manager.dart';
 import 'core/security/reminder_alarm_service.dart';
@@ -39,7 +42,7 @@ Future<void> _bootstrapAndRunApp() async {
       databaseFileExists: dbExistedBeforeOpen,
     );
     db = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
-    profile = await db.ensureDefaultProfile();
+    profile = await db.reconcileOnboardingWithExistingData();
   } on SqlCipherUnavailableException catch (e) {
     if (!dbExistedBeforeOpen) {
       await AppDatabase.deleteDatabaseFiles();
@@ -144,20 +147,86 @@ class LuaApp extends ConsumerStatefulWidget {
 
 class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
   late final GoRouter _router;
+  late final ValueNotifier<bool> _onboardingCompleted;
+  late final ProviderSubscription<AsyncValue<PerfilUsuariaData?>>
+      _profileSubscription;
   late bool _locked;
   bool _privacyShield = false;
   bool _authenticating = false;
+  bool _pendingLoggerUntilOnboarding = false;
+  bool _consumedInitialWidgetRequest = false;
 
   @override
   void initState() {
     super.initState();
     _locked = widget.initialBiometricLocked;
-    _router = buildLuaRouter(
-      onboardingCompleted: widget.initialOnboardingCompleted,
-    );
+    _onboardingCompleted =
+        ValueNotifier<bool>(widget.initialOnboardingCompleted);
+    _router = buildLuaRouter(onboardingCompleted: _onboardingCompleted);
     WidgetsBinding.instance.addObserver(this);
+    // El router reevalúa redirects cuando el perfil cambia en disco (p. ej. al
+    // completar el onboarding en la misma sesión), en lugar de usar el valor
+    // capturado una sola vez en el arranque.
+    _profileSubscription = ref.listenManual<AsyncValue<PerfilUsuariaData?>>(
+      userProfileProvider,
+      (previous, next) {
+        final completed = next.valueOrNull?.onboardingCompletado;
+        if (completed != null && completed != _onboardingCompleted.value) {
+          _onboardingCompleted.value = completed;
+        }
+        if (completed == true && _pendingLoggerUntilOnboarding) {
+          _pendingLoggerUntilOnboarding = false;
+          _openQuickLoggerFromDeepLink();
+        }
+      },
+    );
+    // Recibe solicitudes de apertura del registro enviadas por MainActivity
+    // cuando la usuaria toca un widget con la app ya en primer plano.
+    AndroidWidgetService.channel.setMethodCallHandler((call) async {
+      if (call.method == 'openDailyLogger') _handleWidgetLoggerRequest();
+      return null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumePendingWidgetLoggerRequest();
+    });
     if (_locked) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _attemptUnlock());
+    }
+  }
+
+  /// Lleva la navegación a "Hoy" y solicita abrir el registro rápido.
+  /// La navegación y la solicitud son independientes para que funcione tanto
+  /// en arranque en frío como en caliente y aunque la ruta ya esté en "/hoy".
+  void _openQuickLoggerFromDeepLink() {
+    if (!mounted) return;
+    _router.go('/hoy?openLogger=1');
+    ref.read(quickLoggerRequestProvider.notifier).request();
+  }
+
+  void _handleWidgetLoggerRequest() {
+    if (!mounted) return;
+    if (_onboardingCompleted.value) {
+      _openQuickLoggerFromDeepLink();
+    } else {
+      // Usuaria sin onboarding: se conserva la intención y el registro se
+      // abre apenas termine el asistente inicial.
+      _pendingLoggerUntilOnboarding = true;
+    }
+  }
+
+  /// Pregunta a la capa nativa si el arranque vino de un toque de widget
+  /// (arranque en frío) y, de ser así, abre el registro rápido.
+  Future<void> _consumePendingWidgetLoggerRequest() async {
+    if (_consumedInitialWidgetRequest || !mounted) return;
+    _consumedInitialWidgetRequest = true;
+    try {
+      final pending = await AndroidWidgetService.channel
+          .invokeMethod<bool>('consumePendingLoggerRequest');
+      if (pending == true) _handleWidgetLoggerRequest();
+    } on MissingPluginException {
+      // Fuera de Android (pruebas): no hay deep link pendiente.
+    } on PlatformException {
+      // Canal no disponible: ignorar sin afectar el arranque.
     }
   }
 
@@ -218,6 +287,8 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _router.dispose();
+    _profileSubscription.close();
+    _onboardingCompleted.dispose();
     super.dispose();
   }
 
