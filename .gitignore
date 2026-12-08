@@ -38,6 +38,10 @@ google-services.json
 *.apk
 *.aab
 
+# Private local-only files
+PLAN_MAESTRO_LUA.md
+*-Rainbow_Dash.*
+
 # IDE / OS
 .idea/
 .vscode/

@@ -28,8 +28,6 @@ A diferencia de las plataformas comerciales tradicionales, **Lúa** funciona sin
 
 > **Aviso médico:** **Lúa** es una herramienta de seguimiento personal y autoconocimiento. No constituye un método anticonceptivo certificado ni sustituye diagnósticos o consultas ginecológicas presenciales.
 
-Para conocer a fondo cada pantalla, las reglas clínicas del algoritmo de predicción, el modelo de base de datos y la guía de desarrollo por etapas, consulta el documento completo de arquitectura en [**PLAN_MAESTRO_LUA.md**](./PLAN_MAESTRO_LUA.md).
-
 ---
 
 ## Qué Ofrece Lúa en el Día a Día
@@ -94,6 +92,5 @@ La liberación inicial **`v1.0.0`** ya integra todas las capacidades implementad
 
 ## Documentación y Recursos del Repositorio
 
-* [**PLAN_MAESTRO_LUA.md**](./PLAN_MAESTRO_LUA.md): Plan detallado de experiencia de usuario, fórmulas de estimación del ciclo, módulos educativos, esquema de tablas, respaldo en la nube y flujo de actualización vía GitHub.
 * [**assets/logo_lua.png**](./assets/logo_lua.png) y [**assets/logo_lua.svg**](./assets/logo_lua.svg): Logotipo oficial en alta resolución y versión vectorial escalable.
 * [**assets/banner_lua.png**](./assets/banner_lua.png): Imagen oficial de cabecera y presentación visual de la marca **Lúa**.
