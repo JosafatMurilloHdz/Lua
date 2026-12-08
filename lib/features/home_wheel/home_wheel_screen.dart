@@ -8,17 +8,20 @@ import '../../core/constants/app_config.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/router/quick_logger_request.dart';
 import '../../core/security/android_widget_service.dart';
-import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_alert_card.dart';
+import '../../core/ui/lua_button.dart';
 import '../cloud_sync/google_drive_backup_service.dart';
 import '../cycle_engine/models/cycle_models.dart';
 import '../daily_logger/daily_logger_sheet.dart';
 import '../github_updater/github_updater_service.dart';
 import '../github_updater/update_sheet.dart';
+import '../health_alerts/gynecological_pdf_service.dart';
 import '../wellness/cramps_relief_screen.dart';
 import '../wellness/share_mood_card_dialog.dart';
+import 'cycle_summary_screen.dart';
 import 'widgets/cycle_ring_painter.dart';
 import 'widgets/daily_stories_carousel.dart';
-import 'widgets/hormone_curves_chart.dart';
 
 /// Pantalla principal "Hoy" (v1.x) con:
 /// - Anillo interactivo con giro táctil háptico para explorar días pasados/futuros
@@ -113,10 +116,25 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
       );
       final release = await updater.checkForUpdate(force: false);
       if (release != null && mounted) {
-        showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          builder: (_) => UpdateSheet(release: release, updaterService: updater),
+        // UI-087: la hoja de actualización no se abre automáticamente al
+        // entrar a Hoy; se informa discretamente y la usuaria decide.
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Nueva versión disponible: ${release.version}'),
+            duration: const Duration(seconds: 6),
+            action: SnackBarAction(
+              label: 'Ver',
+              onPressed: () {
+                if (!mounted) return;
+                showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) =>
+                      UpdateSheet(release: release, updaterService: updater),
+                );
+              },
+            ),
+          ),
         );
       }
     } catch (_) {
@@ -232,6 +250,76 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
         .catchError((_) => false);
   }
 
+  /// CTA del estado sin datos (PLAN.md §5.1): agrega el último periodo con una
+  /// fecha real elegida por la usuaria en lugar de inventar datos.
+  Future<void> _addLastPeriodFromPicker() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: now.subtract(const Duration(days: 14)),
+      firstDate: now.subtract(const Duration(days: 365)),
+      lastDate: now,
+      locale: const Locale('es'),
+      helpText: 'Fecha de inicio de tu último periodo',
+    );
+    if (picked == null) return;
+    final iso = LocalDateUtil.toIso(picked);
+    await ref.read(periodDomainServiceProvider).startPeriod(startDateIso: iso);
+    _triggerSilentCriticalBackup();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Periodo guardado. Lúa calculará tus proyecciones con él.'),
+        ),
+      );
+    }
+  }
+
+  /// Acceso secundario "Informe": genera y comparte el informe ginecológico
+  /// PDF offline (mismo flujo que Mi Cuerpo, con confirmación previa).
+  Future<void> _openGynecologicalReport() async {
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Informe ginecológico'),
+        content: const Text(
+          'Se genera en tu teléfono un PDF con tus periodos, síntomas y '
+          'anomalías de los últimos 6 meses, listo para compartir con tu '
+          'médica. El archivo se borra en cuanto cierras la hoja de compartir.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Generar PDF'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true) return;
+    try {
+      await GynecologicalPdfService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).exportAndShareFromDatabase(
+        db: ref.read(appDatabaseProvider),
+        analysis: ref.read(cycleAnalysisProvider),
+        monthsRange: 6,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content:
+                Text('No se pudo generar o compartir el informe PDF. Intenta de nuevo.'),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   void dispose() {
     _waveController.dispose();
@@ -257,7 +345,6 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
             0)
         .map((s) => s.codigoSintoma)
         .toSet();
-    final hasOpenPeriod = periods.any((p) => p.fechaFin == null);
     final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -324,34 +411,18 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
         : 'Hoy en Lúa';
     final baseDayIndex = analysis.todayStatus.cycleDayNumber ?? 1;
     const ringDimension = 276.0;
+    // Alerta contextual prioritaria (máximo una, UI-022): se decide antes de
+    // construir la lista para mantener la vista principal ligera.
+    final contextualAlert = _buildContextualAlert(analysis);
 
     return Scaffold(
       appBar: AppBar(
         title: Text(greeting),
-        actions: [
-          IconButton(
-            tooltip: 'Compartir mi estado de hoy',
-            icon: const Icon(Icons.favorite_border_rounded),
-            onPressed: () {
-              showDialog<void>(
-                context: context,
-                builder: (_) => const ShareMoodCardDialog(),
-              );
-            },
-          ),
-          IconButton(
-            tooltip: 'Alivio rápido para cólicos',
-            icon: const Icon(Icons.self_improvement_rounded),
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const CrampsReliefScreen()),
-              );
-            },
-          ),
-        ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 100),
+        padding: const EdgeInsets.fromLTRB(
+          LuaSpacing.xl, LuaSpacing.xs, LuaSpacing.xl, LuaSpacing.xxmega,
+        ),
         children: [
           Center(
             child: Chip(
@@ -375,7 +446,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
             child: Semantics(
               container: true,
               label: _ringDayOffset == 0
-                  ? 'Hoy, día $baseDayIndex del ciclo. ${inspectedStatus.primaryTitle}'
+                  ? 'Hoy. ${inspectedStatus.primaryTitle}'
                   : 'Explorando ${LocalDateUtil.formatDayMonthEs(inspectedDateIso)}, '
                       'día ${(baseDayIndex + _ringDayOffset).clamp(1, analysis.estimatedCycleLength)} '
                       'del ciclo. Hoy es el día $baseDayIndex.',
@@ -433,6 +504,13 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                             LocalDateUtil.formatDayMonthEs(inspectedStatus.dateIso),
                             style: theme.textTheme.labelLarge,
                           ),
+                          if (inspectedStatus.cycleDayNumber != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              'Día ${inspectedStatus.cycleDayNumber} del ciclo',
+                              style: theme.textTheme.labelSmall,
+                            ),
+                          ],
                           const SizedBox(height: 6),
                           Text(
                             inspectedStatus.primaryTitle,
@@ -452,7 +530,9 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
-                                'Probabilidad: ${inspectedStatus.probabilityLabel.displayEs}',
+                                // Fertilidad estimada en una sola pill (UI-027):
+                                // el título del anillo ya no la duplica.
+                                'Fertilidad estimada: ${inspectedStatus.probabilityLabel.displayEs.toLowerCase()}',
                                 style: theme.textTheme.labelSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
                                   color: theme.colorScheme.onPrimaryContainer,
@@ -482,209 +562,34 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
             ),
           ),
 
-          if (goalMode != UserGoalMode.embarazo && goalMode != UserGoalMode.posparto) ...[
-            const SizedBox(height: 12),
-            Center(
-              child: FilledButton.icon(
-                onPressed: _handlePeriodButton,
-                icon: Icon(
-                  hasOpenPeriod ? Icons.edit_calendar_rounded : Icons.water_drop_rounded,
-                ),
-                label: Text(
-                  hasOpenPeriod ? 'Editar fechas de periodo' : 'Registrar periodo',
-                ),
-              ),
+          const SizedBox(height: LuaSpacing.md),
+
+          // CTA principal: siempre en el primer viewport (UI-022). Sin datos
+          // de ciclo, invita a agregar el último periodo con fecha real
+          // (PLAN.md §5.1) en lugar de ofrecer registro sin contexto.
+          if (periods.isEmpty)
+            LuaButton.primary(
+              label: 'Agregar mi último periodo',
+              icon: Icons.event_rounded,
+              expanded: true,
+              onPressed: _addLastPeriodFromPicker,
+            )
+          else
+            LuaButton.primary(
+              label: 'Registrar hoy',
+              icon: Icons.edit_note_rounded,
+              expanded: true,
+              onPressed: _openLoggerSheetOnce,
             ),
+
+          // Alerta contextual prioritaria: máximo una en la vista principal
+          // (UI-022); el resto vive en "Resumen del ciclo".
+          if (contextualAlert != null) ...[
+            const SizedBox(height: LuaSpacing.md),
+            contextualAlert,
           ],
 
-          const SizedBox(height: 16),
-
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _ringDayOffset == 0
-                        ? 'Resumen de hoy'
-                        : 'Vista previa · ${LocalDateUtil.formatShortEs(inspectedDateIso)}',
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(inspectedStatus.subtitle, style: theme.textTheme.bodyLarge),
-                  const SizedBox(height: 6),
-                  Text(inspectedStatus.probabilityContext,
-                      style: theme.textTheme.bodyMedium),
-                  if (inspectedStatus.protectionNote != null) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Icon(Icons.shield_outlined,
-                            size: 16, color: theme.colorScheme.primary),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            inspectedStatus.protectionNote!,
-                            style: theme.textTheme.labelLarge,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-
-          // Recordatorio suave de conocimiento habitual de mamas (días 7 a 10 del ciclo natural)
-          if (!goalMode.hidesFertilityAndOvulation &&
-              analysis.todayStatus.cycleDayNumber != null &&
-              analysis.todayStatus.cycleDayNumber! >= 7 &&
-              analysis.todayStatus.cycleDayNumber! <= 10) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: LuaColors.ovulation.background,
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.favorite_rounded,
-                        color: LuaColors.ovulation.accessibleText),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Ventana cómoda de conocimiento de mamas (días 7–10)',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: LuaColors.ovulation.accessibleText,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'En estos días suele bajar la sensibilidad hormonal. Familiarizarte con el aspecto y textura habituales de tu tejido mamario ayuda a notar cualquier cambio nuevo y comentarlo en consulta.',
-                            style: theme.textTheme.bodyMedium
-                                ?.copyWith(color: LuaColors.inkPrimary),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-
-          if (analysis.suggestCloseOpenPeriod) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: LuaColors.pregnancyPostpartum.surfaceTint,
-              child: ListTile(
-                leading: Icon(Icons.info_outline_rounded,
-                    color: LuaColors.pregnancyPostpartum.accessibleText),
-                title: Text(
-                  '¿Ya terminó tu periodo actual?',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: LuaColors.pregnancyPostpartum.accessibleText,
-                  ),
-                ),
-                subtitle: Text(
-                  'Superó tu duración habitual; puedes cerrarlo para mantener tus estadísticas precisas.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: LuaColors.inkPrimary,
-                  ),
-                ),
-                trailing: TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: LuaColors.pregnancyPostpartum.accessibleText,
-                  ),
-                  onPressed: _handlePeriodButton,
-                  child: const Text('Cerrar'),
-                ),
-              ),
-            ),
-          ],
-
-          if (analysis.delayGuidanceMessage != null) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: LuaColors.pregnancyPostpartum.background,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.schedule_rounded,
-                        color: LuaColors.pregnancyPostpartum.accessibleText),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Orientación sobre tu retraso',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: LuaColors.pregnancyPostpartum.accessibleText,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            analysis.delayGuidanceMessage!,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: LuaColors.inkPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-
-          if (analysis.showEmergencyContraceptionCard &&
-              analysis.emergencyContraceptionReason != null) ...[
-            const SizedBox(height: 12),
-            Card(
-              color: LuaColors.menstrual.background,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.medical_information_rounded,
-                        color: LuaColors.menstrual.accessibleText),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Información sobre anticoncepción de emergencia',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: LuaColors.menstrual.accessibleText,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            analysis.emergencyContraceptionReason!,
-                            style: theme.textTheme.bodyMedium
-                                ?.copyWith(color: LuaColors.inkPrimary),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 16),
+          const SizedBox(height: LuaSpacing.lg),
 
           // Historias diarias contextuales (filtradas por modo y sensibilidad)
           DailyStoriesCarousel(
@@ -693,70 +598,89 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
             goalMode: goalMode,
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: LuaSpacing.md),
 
-          // Gráfica ilustrativa de las 4 curvas hormonales (oculta en modo anticonceptivo hormonal)
-          HormoneCurvesReferenceCard(
-            goalMode: goalMode,
-            cycleDay: analysis.todayStatus.cycleDayNumber ?? 1,
-            cycleLength: analysis.estimatedCycleLength,
+          // Acceso al detalle: curvas hormonales, números, periodos y alertas
+          // informativas salieron de la vista principal (UI-023).
+          LuaButton.secondary(
+            label: 'Ver resumen del ciclo',
+            icon: Icons.insights_rounded,
+            expanded: true,
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const CycleSummaryScreen(),
+              ),
+            ),
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: LuaSpacing.lg),
 
-          Row(
+          // Accesos secundarios (UI-032): icono de compartir explícito, sin
+          // corazones ambiguos, con etiqueta y objetivo táctil de 48 px.
+          Wrap(
+            spacing: LuaSpacing.sm,
+            runSpacing: LuaSpacing.sm,
+            alignment: WrapAlignment.center,
             children: [
-              Expanded(
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Ciclo estimado', style: theme.textTheme.labelSmall),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${analysis.estimatedCycleLength} días',
-                          style: theme.textTheme.titleLarge,
-                        ),
-                        Text(
-                          'Variación ±${analysis.standardDeviationDays.toStringAsFixed(1)} d',
-                          style: theme.textTheme.labelSmall,
-                        ),
-                      ],
-                    ),
+              LuaButton.tonal(
+                label: 'Alivio de cólicos',
+                icon: Icons.self_improvement_rounded,
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const CrampsReliefScreen(),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Fase lútea', style: theme.textTheme.labelSmall),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${analysis.effectiveLutealLength} días',
-                          style: theme.textTheme.titleLarge,
-                        ),
-                        Text(
-                          analysis.lutealPersonalizedByBioSignals
-                              ? 'Ajustada con LH/TB'
-                              : 'Estándar clínico (14 d)',
-                          style: theme.textTheme.labelSmall,
-                        ),
-                      ],
-                    ),
-                  ),
+              LuaButton.tonal(
+                label: 'Compartir mi estado',
+                icon: Icons.ios_share_rounded,
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const ShareMoodCardDialog(),
                 ),
+              ),
+              LuaButton.tonal(
+                label: 'Informe ginecológico',
+                icon: Icons.picture_as_pdf_outlined,
+                onPressed: _openGynecologicalReport,
               ),
             ],
           ),
         ],
       ),
     );
+  }
+
+  /// Alerta contextual prioritaria de Hoy: exactamente una, con colores
+  /// exclusivamente semánticos (PLAN.md §4.10). Orden de prioridad:
+  /// anticoncepción de emergencia > retraso > cierre de periodo abierto.
+  Widget? _buildContextualAlert(CycleAnalysisSummary analysis) {
+    if (analysis.showEmergencyContraceptionCard &&
+        analysis.emergencyContraceptionReason != null) {
+      return LuaAlertCard(
+        level: LuaAlertLevel.consultationSuggested,
+        title: 'Anticoncepción de emergencia',
+        body: analysis.emergencyContraceptionReason!,
+      );
+    }
+    if (analysis.delayGuidanceMessage != null) {
+      return LuaAlertCard(
+        level: LuaAlertLevel.informative,
+        title: 'Orientación sobre tu retraso',
+        body: analysis.delayGuidanceMessage!,
+      );
+    }
+    if (analysis.suggestCloseOpenPeriod) {
+      return LuaAlertCard(
+        level: LuaAlertLevel.informative,
+        title: '¿Ya terminó tu periodo actual?',
+        body:
+            'Superó tu duración habitual; puedes cerrarlo para mantener tus estadísticas precisas.',
+        actions: [
+          LuaButton.text(label: 'Cerrar hoy', onPressed: _handlePeriodButton),
+        ],
+      );
+    }
+    return null;
   }
 }

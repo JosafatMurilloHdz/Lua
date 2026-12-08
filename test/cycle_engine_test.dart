@@ -375,7 +375,7 @@ void main() {
       final earlyFollicular = engine.evaluateDateForInput(input, '2026-02-04');
       expect(earlyFollicular.probabilityLabel, PregnancyProbabilityLabel.baja);
       expect(earlyFollicular.isQuietNoPendingDay, isTrue);
-      expect(earlyFollicular.primaryTitle, 'Sin pendientes hoy');
+      expect(earlyFollicular.primaryTitle, 'Día 7 del ciclo · Sin pendientes hoy');
       expect(earlyFollicular.subtitle, contains('no es un día seguro'));
 
       final fertileMinus5 = engine.evaluateDateForInput(input, '2026-02-06');
@@ -583,12 +583,14 @@ void main() {
       expect(summary.showEmergencyContraceptionCard, isFalse);
     });
 
-    test('29. Ciclo sin periodos registrados arranca con estado Sin pendientes hoy', () {
+    test('29. Ciclo sin periodos registrados invita a configurar el ciclo sin inventar probabilidad', () {
       final summary = engine.analyze(
         const CycleEngineInput(todayIso: '2026-03-10', periods: []),
       );
-      expect(summary.todayStatus.primaryTitle, 'Sin pendientes hoy');
+      expect(summary.todayStatus.primaryTitle, 'Configura tu ciclo');
       expect(summary.todayStatus.isQuietNoPendingDay, isTrue);
+      // UI-025: sin datos de ciclo no se muestra "probabilidad baja".
+      expect(summary.todayStatus.probabilityLabel, PregnancyProbabilityLabel.oculta);
     });
 
     test('30. Calibración post-hormonal finaliza automáticamente al registrar 3 periodos naturales', () {

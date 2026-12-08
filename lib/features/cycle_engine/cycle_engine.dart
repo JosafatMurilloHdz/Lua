@@ -304,7 +304,7 @@ class CycleEngine {
         cycleDayNumber: cycleDay,
         primaryTitle: hasFertileBio
             ? 'Señal biológica fértil registrada'
-            : 'Sin pendientes hoy',
+            : 'Día $cycleDay del ciclo · Sin pendientes',
         subtitle: hasFertileBio
             ? 'Flujo fértil o prueba LH positiva registrada en modo SOP.'
             : 'Modo SOP activo: ventana fértil por calendario oculta para evitar estimaciones engañosas.',
@@ -324,11 +324,13 @@ class CycleEngine {
         dateIso: dateIso,
         kind: CycleDayKind.calmFollicular,
         cycleDayNumber: null,
-        primaryTitle: 'Sin pendientes hoy',
+        // Sin datos de ciclo no se inventa probabilidad (UI-025): se invita a
+        // configurar el ciclo en lugar de mostrar "probabilidad baja".
+        primaryTitle: 'Configura tu ciclo',
         subtitle: 'Registra tu último periodo para activar las predicciones personalizadas.',
-        probabilityLabel: PregnancyProbabilityLabel.baja,
+        probabilityLabel: PregnancyProbabilityLabel.oculta,
         probabilityContext:
-            'Un día sin pendientes no equivale a un día seguro anticonceptivo.',
+            'Aún no hay periodos registrados: sin datos no es posible estimar fertilidad.',
         isQuietNoPendingDay: true,
       );
     }
@@ -440,7 +442,9 @@ class CycleEngine {
           dateIso: dateIso,
           kind: CycleDayKind.fertileWindow,
           cycleDayNumber: cycleDay,
-          primaryTitle: 'Día fértil · Probabilidad ${probInfo.label.displayEs.toLowerCase()}',
+          // La probabilidad se muestra una sola vez en la pill de fertilidad
+          // estimada; el título no la duplica (UI-024).
+          primaryTitle: 'Día fértil',
           subtitle: 'Ventana reproductiva estimada',
           probabilityLabel: probInfo.label,
           probabilityContext: probInfo.context,
@@ -472,7 +476,9 @@ class CycleEngine {
       dateIso: dateIso,
       kind: isAfterCycleOvulation ? CycleDayKind.calmLuteal : CycleDayKind.calmFollicular,
       cycleDayNumber: cycleDay,
-      primaryTitle: 'Sin pendientes hoy',
+      // El día del ciclo siempre acompaña al estado (UI-026): nunca queda un
+      // "Sin pendientes" aislado sin contexto de ciclo.
+      primaryTitle: 'Día $cycleDay del ciclo · Sin pendientes hoy',
       subtitle: postHormonalActive
           ? 'Calibración post-hormonal activa (primeros 3 ciclos).'
           : 'Sin eventos ni avisos pendientes · Un día sin pendientes no es un día seguro.',
