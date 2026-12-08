@@ -1033,8 +1033,11 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                                       ? Icons.warning_amber_rounded
                                       : Icons.water_drop_outlined),
                               selected: _selectedFluid == item.$1,
+                              // Contraste AA (UI-040): el ámbar #D97706 con texto
+                              // blanco no alcanza 4.5:1; se usa el accesible de
+                              // la paleta de atención (#9A5508, 5.5:1).
                               color: item.$1 == 'anomalo'
-                                  ? LuaColors.warningAmber
+                                  ? LuaColors.pregnancyPostpartum.accessibleText
                                   : LuaColors.fertile.accessibleText,
                               onTap: () => _saveFluid(item.$1),
                             ),

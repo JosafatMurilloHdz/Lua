@@ -310,30 +310,42 @@ class _AnnualCalendarGrid extends StatelessWidget {
                         final day = dIdx + 1;
                         final iso = LocalDateUtil.toIso(DateTime(year, month, day));
                         final st = evaluateDate(iso);
+                        // Contraste WCAG AA (UI-040): el texto blanco solo se
+                        // usa sobre rellenos accesibles (>= 4.5:1); los rellenos
+                        // decorativos se reservan a fondos claros con texto
+                        // accesible, igual que la celda mensual.
                         Color? dotColor;
+                        Color dayTextColor = theme.colorScheme.onSurface;
+                        BoxBorder? dotBorder;
                         if (st.kind == CycleDayKind.confirmedPeriod) {
-                          dotColor = LuaColors.menstrual.decorative;
+                          dotColor = LuaColors.menstrual.accessibleText;
+                          dayTextColor = Colors.white;
                         } else if (st.kind == CycleDayKind.estimatedPeriod) {
-                          dotColor = LuaColors.menstrual.decorative.withValues(alpha: 0.45);
+                          dotColor = LuaColors.menstrual.background;
+                          dotBorder = Border.all(
+                            color: LuaColors.menstrual.decorative,
+                            width: 1,
+                          );
+                          dayTextColor = LuaColors.menstrual.accessibleText;
                         } else if (st.kind == CycleDayKind.estimatedOvulation) {
-                          dotColor = LuaColors.ovulation.decorative;
+                          dotColor = LuaColors.ovulation.accessibleText;
+                          dayTextColor = Colors.white;
                         } else if (st.kind == CycleDayKind.fertileWindow) {
-                          dotColor = LuaColors.fertile.decorative.withValues(alpha: 0.55);
+                          dotColor = LuaColors.fertile.surfaceTint;
+                          dayTextColor = LuaColors.fertile.accessibleText;
                         }
                         return Container(
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: dotColor,
                             shape: BoxShape.circle,
+                            border: dotBorder,
                           ),
                           child: Text(
                             '$day',
                             style: TextStyle(
                               fontSize: 9,
-                              color: st.kind == CycleDayKind.confirmedPeriod ||
-                                      st.kind == CycleDayKind.estimatedOvulation
-                                  ? Colors.white
-                                  : theme.colorScheme.onSurface,
+                              color: dayTextColor,
                             ),
                           ),
                         );
@@ -665,10 +677,12 @@ class _CalendarDayCell extends StatelessWidget {
                         color: LuaColors.fertile.accessibleText,
                       ),
                     if (hasAnomaly)
-                      const Icon(
+                      Icon(
                         Icons.circle,
                         size: 6,
-                        color: LuaColors.warningAmber,
+                        color: status.kind == CycleDayKind.confirmedPeriod
+                            ? Colors.white
+                            : LuaColors.pregnancyPostpartum.accessibleText,
                       ),
                   ],
                 ),
