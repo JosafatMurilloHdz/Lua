@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +17,7 @@ import '../../core/security/local_key_manager.dart';
 import '../../core/security/reminder_alarm_service.dart';
 import '../../core/security/screen_security_service.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/ui/lua_section_header.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 import '../cloud_sync/backup_payload_service.dart';
 import '../cloud_sync/google_drive_backup_service.dart';
@@ -32,6 +36,7 @@ class ProfileScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final reminders = ref.watch(remindersProvider).valueOrNull ?? const [];
+    final driveState = ref.watch(driveBackupStateProvider).valueOrNull;
     final theme = Theme.of(context);
 
     if (profile == null) {
@@ -41,10 +46,14 @@ class ProfileScreen extends ConsumerWidget {
     final currentGoal = UserGoalMode.fromDb(profile.modoObjetivo);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Perfil y Privacidad')),
+      // UI-047: la pantalla se renombra a "Ajustes" y se reagrupa en
+      // secciones con encabezados claros (la pestaña sigue siendo Perfil).
+      appBar: AppBar(title: const Text('Ajustes')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
         children: [
+          const LuaSectionHeader(title: 'Tú'),
+          const SizedBox(height: 8),
           // Identidad y objetivo actual
           Card(
             child: Padding(
@@ -60,14 +69,29 @@ class ProfileScreen extends ConsumerWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              profile.nombreApodo.isEmpty
-                                  ? 'Usuaria de Lúa'
-                                  : profile.nombreApodo,
-                              style: theme.textTheme.titleLarge,
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    profile.nombreApodo.isEmpty
+                                        ? 'Usuaria de Lúa'
+                                        : profile.nombreApodo,
+                                    style: theme.textTheme.titleLarge,
+                                  ),
+                                ),
+                                // Editar apodo (UI-049): el saludo de Hoy usa
+                                // este nombre; se edita aquí, no solo en el
+                                // onboarding.
+                                IconButton(
+                                  tooltip: 'Editar tu apodo',
+                                  icon: const Icon(Icons.edit_rounded, size: 20),
+                                  onPressed: () =>
+                                      _editNickname(context, ref, profile),
+                                ),
+                              ],
                             ),
                             Text(
-                              'Modo actual: ${_goalLabel(currentGoal)}',
+                              'Objetivo actual: ${_goalLabel(currentGoal)}',
                               style: theme.textTheme.bodyMedium,
                             ),
                           ],
@@ -99,7 +123,8 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 24),
+          const LuaSectionHeader(title: 'Apariencia y accesibilidad'),
 
           // Apariencia y accesibilidad
           Card(
@@ -150,8 +175,9 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
 
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 24),
+          const LuaSectionHeader(title: 'Seguridad local'),
+          const SizedBox(height: 8),
           // Seguridad local (SQLCipher + Biometría + FLAG_SECURE)
           Card(
             child: Column(
@@ -222,12 +248,26 @@ class ProfileScreen extends ConsumerWidget {
                     );
                   },
                 ),
+                // Editar el texto neutro del widget (UI-049).
+                if (profile.modoDiscreto)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 16, right: 16, bottom: 8),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => _editDiscreetText(context, ref, profile),
+                        icon: const Icon(Icons.edit_rounded, size: 18),
+                        label: const Text('Editar texto discreto del widget'),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
 
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 24),
+          const LuaSectionHeader(title: 'Recordatorios discretos'),
+          const SizedBox(height: 8),
           // Recordatorios discretos y alarmas exactas persistentes
           Card(
             child: Padding(
@@ -287,15 +327,8 @@ class ProfileScreen extends ConsumerWidget {
                           IconButton(
                             tooltip: 'Eliminar recordatorio',
                             icon: const Icon(Icons.delete_outline_rounded),
-                            onPressed: () async {
-                              final db = ref.read(appDatabaseProvider);
-                              await (db.delete(db.recordatoriosProgramados)
-                                    ..where((t) => t.id.equals(r.id)))
-                                  .go();
-                              await ReminderAlarmService(
-                                biometricLockService: ref.read(biometricLockServiceProvider),
-                              ).syncFromDatabase(db);
-                            },
+                            onPressed: () =>
+                                _deleteReminderWithUndo(context, ref, r),
                           ),
                         ],
                       ),
@@ -304,8 +337,9 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
 
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 24),
+          const LuaSectionHeader(title: 'Respaldos cifrados'),
+          const SizedBox(height: 8),
           // Respaldos cifrados: Google Drive appDataFolder + SAF
           Card(
             child: Padding(
@@ -321,6 +355,33 @@ class ProfileScreen extends ConsumerWidget {
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 12),
+                  // Estado del último respaldo (UI-048): fecha real y legible,
+                  // sin prometer respaldos que no existen.
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      driveState?.ultimoRespaldoExitoso != null
+                          ? Icons.cloud_done_outlined
+                          : Icons.cloud_off_outlined,
+                      color: driveState?.ultimoRespaldoExitoso != null
+                          ? LuaColors.fertile.accessibleText
+                          : LuaColors.inkSecondary,
+                    ),
+                    title: Text(
+                      driveState?.ultimoRespaldoExitoso != null
+                          ? 'Último respaldo en Drive'
+                          : 'Sin respaldos en Drive todavía',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    subtitle: Text(
+                      driveState?.ultimoRespaldoExitoso != null
+                          ? _formatBackupTimestamp(
+                              driveState!.ultimoRespaldoExitoso!)
+                          : 'Vincula tu cuenta y respalda para tener una copia cifrada.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -357,8 +418,9 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
 
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 24),
+          const LuaSectionHeader(title: 'Actualizaciones'),
+          const SizedBox(height: 8),
           // Actualizaciones in-app vía GitHub Releases
           Card(
             child: ListTile(
@@ -370,8 +432,9 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
 
-          const SizedBox(height: 12),
-
+          const SizedBox(height: 24),
+          const LuaSectionHeader(title: 'Aviso médico'),
+          const SizedBox(height: 8),
           // Aviso médico permanente
           Card(
             color: LuaColors.menstrual.background,
@@ -424,6 +487,170 @@ class ProfileScreen extends ConsumerWidget {
 
   void _disposeControllerLater(TextEditingController controller) {
     Future<void>.delayed(const Duration(milliseconds: 300), controller.dispose);
+  }
+
+  /// Edita el apodo (UI-049): el saludo de "Hoy" usa este nombre.
+  Future<void> _editNickname(
+    BuildContext context,
+    WidgetRef ref,
+    PerfilUsuariaData profile,
+  ) async {
+    final ctrl = TextEditingController(text: profile.nombreApodo);
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tu apodo'),
+        content: IncognitoTextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: '¿Cómo te llamamos en el saludo?',
+            hintText: 'Ej. Ana',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    final nickname = ctrl.text.trim();
+    _disposeControllerLater(ctrl);
+    if (save != true || nickname == profile.nombreApodo) return;
+    await _updateProfile(
+      ref,
+      profile.id,
+      PerfilUsuariaCompanion(nombreApodo: Value(nickname)),
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Apodo actualizado.')),
+      );
+    }
+  }
+
+  /// Edita el texto neutro que muestra el widget en modo discreto (UI-049).
+  Future<void> _editDiscreetText(
+    BuildContext context,
+    WidgetRef ref,
+    PerfilUsuariaData profile,
+  ) async {
+    final ctrl = TextEditingController(text: profile.textoWidgetDiscreto);
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Texto discreto del widget'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Es lo que verá cualquier persona que mire tu pantalla de inicio. '
+              'Evita nombres o palabras que te identifiquen.',
+            ),
+            const SizedBox(height: 12),
+            IncognitoTextField(
+              controller: ctrl,
+              decoration: const InputDecoration(
+                labelText: 'Texto neutro',
+                hintText: 'Bienestar diario',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+    final text = ctrl.text.trim();
+    _disposeControllerLater(ctrl);
+    if (save != true || text.isEmpty || text == profile.textoWidgetDiscreto) {
+      return;
+    }
+    await _updateProfile(
+      ref,
+      profile.id,
+      PerfilUsuariaCompanion(textoWidgetDiscreto: Value(text)),
+    );
+    final analysis = ref.read(cycleAnalysisProvider);
+    await AndroidWidgetService.syncFromAnalysis(
+      analysis: analysis,
+      discreetMode: true,
+      discreetText: text,
+    );
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Texto discreto actualizado en tu widget.')),
+      );
+    }
+  }
+
+  /// Fecha legible del último respaldo (UI-048): ISO-8601 UTC → hora local.
+  String _formatBackupTimestamp(String iso) {
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return 'fecha no disponible';
+    final dd = dt.day.toString().padLeft(2, '0');
+    final mm = dt.month.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mi = dt.minute.toString().padLeft(2, '0');
+    return '$dd/$mm/${dt.year} a las $hh:$mi';
+  }
+
+  /// Ejecuta una operación larga con diálogo de progreso no descartable
+  /// (UI-052): bloquea interacciones durante cifrado/descifrado y cierra el
+  /// diálogo pase lo que pase, incluso si la operación falla.
+  Future<T?> _runWithProgress<T>(BuildContext context, Future<T> operation) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final dialogShown = Completer<void>();
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) {
+          if (!dialogShown.isCompleted) dialogShown.complete();
+          return PopScope(
+            canPop: false,
+            child: AlertDialog(
+              title: const Text('Trabajando…'),
+              content: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: 32,
+                    width: 32,
+                    child: CircularProgressIndicator(strokeWidth: 2.6),
+                  ),
+                  SizedBox(height: 12),
+                  Text(
+                    'Cifrando o descifrando tu historial. No cierres la app.',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    await dialogShown.future;
+    try {
+      return await operation();
+    } finally {
+      navigator.pop();
+    }
   }
 
   /// Diálogo no descartable del código de recuperación: no se cierra al tocar
@@ -881,7 +1108,8 @@ class ProfileScreen extends ConsumerWidget {
     final alarmSvc = ReminderAlarmService(
       biometricLockService: ref.read(biometricLockServiceProvider),
     );
-    await alarmSvc.requestNotificationPermission();
+    // UI-054: se verifica el permiso real antes de anunciar éxito.
+    final notificationsGranted = await alarmSvc.requestNotificationPermission();
     final canExact = await alarmSvc.canScheduleExactAlarms();
     if (!canExact && tipo == 'anticonceptivo' && context.mounted) {
       await alarmSvc.openExactAlarmSettings();
@@ -902,9 +1130,59 @@ class ProfileScreen extends ConsumerWidget {
     await alarmSvc.syncFromDatabase(db);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Recordatorio programado a las $hhmm.')),
+        SnackBar(
+          content: Text(
+            // Microcopy del plan (UI-054): nunca éxito sin permiso efectivo.
+            notificationsGranted
+                ? 'Recordatorio programado a las $hhmm.'
+                : 'Recordatorio guardado; activa las notificaciones para recibirlo.',
+          ),
+        ),
       );
     }
+  }
+
+  /// Elimina un recordatorio con deshacer (UI-055): reversible durante unos
+  /// segundos; el deshacer reinserta la fila con sus datos y reprograma las
+  /// alarmas persistentes.
+  Future<void> _deleteReminderWithUndo(
+    BuildContext context,
+    WidgetRef ref,
+    RecordatoriosProgramado r,
+  ) async {
+    final db = ref.read(appDatabaseProvider);
+    await (db.delete(db.recordatoriosProgramados)
+          ..where((t) => t.id.equals(r.id)))
+        .go();
+    await ReminderAlarmService(
+      biometricLockService: ref.read(biometricLockServiceProvider),
+    ).syncFromDatabase(db);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('Recordatorio eliminado.'),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'Deshacer',
+            onPressed: () async {
+              await db.into(db.recordatoriosProgramados).insert(
+                    RecordatoriosProgramadosCompanion.insert(
+                      tipo: r.tipo,
+                      horaLocal: r.horaLocal,
+                      textoDiscreto: Value(r.textoDiscreto),
+                      diasSemana: Value(r.diasSemana),
+                      activo: Value(r.activo),
+                    ),
+                  );
+              await ReminderAlarmService(
+                biometricLockService: ref.read(biometricLockServiceProvider),
+              ).syncFromDatabase(db);
+            },
+          ),
+        ),
+      );
   }
 
   Future<void> _connectAndConfigureDrive(BuildContext context, WidgetRef ref) async {
@@ -965,22 +1243,24 @@ class ProfileScreen extends ConsumerWidget {
     }
 
     try {
-      final connected = await drive.connectGoogleAccount();
-      if (!connected) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Se canceló la vinculación con Google Drive. No se modificó ningún respaldo.'),
-            ),
-          );
-        }
+      // Progreso bloqueante (UI-052): la vinculación y el cifrado tardan;
+      // no se permiten acciones dobles mientras tanto.
+      final res = await _runWithProgress(context, () async {
+        final connected = await drive.connectGoogleAccount();
+        if (!connected) return null;
+        return await drive.configureBackupPassphraseAndUpload(
+          backupPassword: password,
+        );
+      });
+      if (!context.mounted) return;
+      if (res == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Se canceló la vinculación con Google Drive. No se modificó ningún respaldo.'),
+          ),
+        );
         return;
       }
-
-      final res = await drive.configureBackupPassphraseAndUpload(
-        backupPassword: password,
-      );
-      if (!context.mounted) return;
       // Código de recuperación no descartable: exige confirmación explícita
       // de que se guardó antes de dejar cerrar el diálogo.
       await _showRecoveryCodeDialog(
@@ -1087,8 +1367,17 @@ class ProfileScreen extends ConsumerWidget {
     if (replaceConfirmed != true || !context.mounted) return;
 
     try {
-      final connected = await drive.connectGoogleAccount();
-      if (!connected) {
+      // Progreso bloqueante (UI-052): descarga y descifrado en un solo paso.
+      final restored = await _runWithProgress(context, () async {
+        final connected = await drive.connectGoogleAccount();
+        if (!connected) return false;
+        await drive.restoreLatestFromDrive(
+          secret: secret,
+          useRecoveryCode: useRecovery,
+        );
+        return true;
+      });
+      if (restored != true) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -1098,11 +1387,6 @@ class ProfileScreen extends ConsumerWidget {
         }
         return;
       }
-
-      await drive.restoreLatestFromDrive(
-        secret: secret,
-        useRecoveryCode: useRecovery,
-      );
 
       final db = ref.read(appDatabaseProvider);
       final restoredProfile = await db.ensureDefaultProfile();
@@ -1238,20 +1522,26 @@ class ProfileScreen extends ConsumerWidget {
 
     try {
       final db = ref.read(appDatabaseProvider);
-      final payload = await BackupPayloadService(db).exportLogicalPayload();
-      // DEK efímera exclusiva para el archivo SAF exportado (no altera la DEK de Drive)
-      final safDek = LocalKeyManager.generateRandomBytes(32);
-      final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
-        logicalPayload: payload,
-        dek: safDek,
-        backupPassword: password,
-        recoveryCode: recovery,
-      );
-      final uri = await SafBackupService(
-        biometricLockService: ref.read(biometricLockServiceProvider),
-      ).exportEncryptedBackup(
-        encryptedBytes: encrypted,
-        suggestedFileName: 'lua_${LocalDateUtil.todayIso()}.luabackup',
+      // Progreso bloqueante (UI-052): cifrado + selector SAF en un solo paso.
+      final uri = await _runWithProgress(
+        context,
+        () async {
+          final payload = await BackupPayloadService(db).exportLogicalPayload();
+          // DEK efímera exclusiva para el archivo SAF exportado (no altera la DEK de Drive)
+          final safDek = LocalKeyManager.generateRandomBytes(32);
+          final encrypted = await EnvelopeBackupCrypto.encryptEnvelope(
+            logicalPayload: payload,
+            dek: safDek,
+            backupPassword: password,
+            recoveryCode: recovery,
+          );
+          return SafBackupService(
+            biometricLockService: ref.read(biometricLockServiceProvider),
+          ).exportEncryptedBackup(
+            encryptedBytes: encrypted,
+            suggestedFileName: 'lua_${LocalDateUtil.todayIso()}.luabackup',
+          );
+        },
       );
       if (context.mounted && uri != null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1362,26 +1652,34 @@ class ProfileScreen extends ConsumerWidget {
     if (replaceConfirmed != true || !context.mounted) return;
 
     try {
-      final res = useRecovery
-          ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
-              encryptedBytes: bytes,
-              recoveryCode: secret,
-            )
-          : await EnvelopeBackupCrypto.decryptWithPassword(
-              encryptedBytes: bytes,
-              backupPassword: secret,
-            );
-      final db = ref.read(appDatabaseProvider);
-      await BackupPayloadService(db).importLogicalPayload(res.payload);
+      // Progreso bloqueante (UI-052): descifrado + importación + llave en un
+      // solo paso; la restauración nunca ocurre en silencio.
+      await _runWithProgress(
+        context,
+        () async {
+          final res = useRecovery
+              ? await EnvelopeBackupCrypto.decryptWithRecoveryCode(
+                  encryptedBytes: bytes,
+                  recoveryCode: secret,
+                )
+              : await EnvelopeBackupCrypto.decryptWithPassword(
+                  encryptedBytes: bytes,
+                  backupPassword: secret,
+                );
+          final db = ref.read(appDatabaseProvider);
+          await BackupPayloadService(db).importLogicalPayload(res.payload);
 
-      // Guardar DEK y encabezado juntos para mantener sincronía con respaldos silenciosos
-      final header = EnvelopeBackupCrypto.extractHeader(bytes);
-      await ref.read(localKeyManagerProvider).saveBackupDekAndHeader(
-            dek: res.dek,
-            header: header,
-          );
+          // Guardar DEK y encabezado juntos para mantener sincronía con respaldos silenciosos
+          final header = EnvelopeBackupCrypto.extractHeader(bytes);
+          await ref.read(localKeyManagerProvider).saveBackupDekAndHeader(
+                dek: res.dek,
+                header: header,
+              );
+        },
+      );
 
       // Reaplicar configuración restaurada (FLAG_SECURE y alarmas locales)
+      final db = ref.read(appDatabaseProvider);
       final restoredProfile = await db.ensureDefaultProfile();
       await ScreenSecurityService.setFlagSecure(restoredProfile.pantallaSegura);
       await ReminderAlarmService(
@@ -1428,10 +1726,30 @@ class ProfileScreen extends ConsumerWidget {
         isScrollControlled: true,
         builder: (_) => UpdateSheet(release: info, updaterService: updater),
       );
-    } catch (_) {
+    } on DioException {
+      // UI-059: errores específicos, no todo es "sin conexión".
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Sin conexión para comprobar actualizaciones.')),
+        );
+      }
+    } on FormatException {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo interpretar la información de GitHub. Intenta más tarde.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              msg.isNotEmpty ? msg : 'No se pudo comprobar la versión. Intenta de nuevo.',
+            ),
+          ),
         );
       }
     }
@@ -1459,28 +1777,35 @@ class ProfileScreen extends ConsumerWidget {
     final confirmCtrl = TextEditingController();
     final step2 = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Confirmación final'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
-              const SizedBox(height: 10),
-              IncognitoTextField(
-                controller: confirmCtrl,
-                decoration: const InputDecoration(hintText: 'BORRAR'),
-              ),
-            ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: const Text('Confirmación final'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Escribe BORRAR para eliminar de forma permanente todos los datos locales.'),
+                const SizedBox(height: 10),
+                IncognitoTextField(
+                  controller: confirmCtrl,
+                  decoration: const InputDecoration(hintText: 'BORRAR'),
+                  onChanged: (_) => setDialog(() {}),
+                ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            // UI-057: "Eliminar todo" permanece deshabilitado hasta escribir
+            // exactamente BORRAR; nunca activo por defecto.
+            FilledButton(
+              onPressed: confirmCtrl.text.trim().toUpperCase() == 'BORRAR'
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+              child: const Text('Eliminar todo'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, confirmCtrl.text.trim().toUpperCase() == 'BORRAR'),
-            child: const Text('Eliminar todo'),
-          ),
-        ],
       ),
     );
     _disposeControllerLater(confirmCtrl);

@@ -122,6 +122,16 @@ final remindersProvider = StreamProvider<List<RecordatoriosProgramado>>((ref) {
   return db.select(db.recordatoriosProgramados).watch();
 });
 
+/// Estado del respaldo en Google Drive (UI-048): muestra en Perfil la fecha
+/// del último respaldo exitoso sin exponer la cuenta.
+final driveBackupStateProvider = StreamProvider<EstadoRespaldoNubeData?>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.estadoRespaldoNube)
+        ..where((t) => t.proveedor.equals('google_drive'))
+        ..limit(1))
+      .watchSingleOrNull();
+});
+
 /// Construye el estado de entrada del motor clínico en vivo a partir de hechos persistidos.
 final cycleEngineInputProvider = Provider<CycleEngineInput>((ref) {
   final todayIso = ref.watch(todayIsoProvider);
