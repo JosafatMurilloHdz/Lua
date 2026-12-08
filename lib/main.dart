@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -34,6 +35,7 @@ Future<void> _bootstrapAndRunApp() async {
   await updater.cleanupResidualApks();
   await GynecologicalPdfService.cleanupResidualPdfs();
 
+  AppDatabase? openedDb;
   AppDatabase db;
   PerfilUsuariaData profile;
   var dbExistedBeforeOpen = false;
@@ -42,15 +44,18 @@ Future<void> _bootstrapAndRunApp() async {
     final dbKeyHex = await keyManager.getOrCreateDatabaseKeyHex(
       databaseFileExists: dbExistedBeforeOpen,
     );
-    db = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
+    openedDb = await AppDatabase.openEncrypted(encryptionKeyHex: dbKeyHex);
+    db = openedDb;
     profile = await db.reconcileOnboardingWithExistingData();
   } on SqlCipherUnavailableException catch (e) {
+    await openedDb?.close();
     if (!dbExistedBeforeOpen) {
       await AppDatabase.deleteDatabaseFiles();
     }
     runApp(_FatalEncryptionErrorApp(message: e.message));
     return;
   } on DatabaseKeyMissingException catch (e) {
+    await openedDb?.close();
     runApp(
       _DatabaseRecoveryApp(
         key: UniqueKey(),
@@ -62,6 +67,7 @@ Future<void> _bootstrapAndRunApp() async {
     );
     return;
   } catch (e) {
+    await openedDb?.close();
     if (!dbExistedBeforeOpen) {
       await AppDatabase.deleteDatabaseFiles();
     }
@@ -155,6 +161,7 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
   bool _privacyShield = false;
   bool _authenticating = false;
   bool _pendingLoggerUntilOnboarding = false;
+  bool _pendingLoggerUntilUnlocked = false;
   bool _consumedInitialWidgetRequest = false;
 
   @override
@@ -196,10 +203,14 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
   }
 
   /// Lleva la navegación a "Hoy" y solicita abrir el registro rápido.
-  /// La navegación y la solicitud son independientes para que funcione tanto
-  /// en arranque en frío como en caliente y aunque la ruta ya esté en "/hoy".
+  /// Si la app está bloqueada biométricamente, difiere la apertura hasta
+  /// completar el desbloqueo para nunca montar formularios bajo el candado.
   void _openQuickLoggerFromDeepLink() {
     if (!mounted) return;
+    if (_locked) {
+      _pendingLoggerUntilUnlocked = true;
+      return;
+    }
     _router.go('/hoy?openLogger=1');
     ref.read(quickLoggerRequestProvider.notifier).request();
   }
@@ -235,12 +246,40 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
     if (_authenticating) return;
     _authenticating = true;
     try {
-      final ok = await ref.read(biometricLockServiceProvider).authenticate();
+      final lockSvc = ref.read(biometricLockServiceProvider);
+      final supported = await lockSvc.isDeviceSupported();
+      if (!supported) {
+        // La usuaria desactivó huella/PIN en los ajustes de Android: desbloquear
+        // y apagar el flag local para evitar un bloqueo permanente sin salida.
+        final profile = ref.read(userProfileProvider).valueOrNull;
+        if (profile != null) {
+          final db = ref.read(appDatabaseProvider);
+          await (db.update(db.perfilUsuaria)
+                ..where((t) => t.id.equals(profile.id)))
+              .write(const PerfilUsuariaCompanion(bloqueoBiometrico: Value(false)));
+        }
+        if (mounted) {
+          setState(() {
+            _locked = false;
+            _privacyShield = false;
+          });
+          if (_pendingLoggerUntilUnlocked) {
+            _pendingLoggerUntilUnlocked = false;
+            _openQuickLoggerFromDeepLink();
+          }
+        }
+        return;
+      }
+      final ok = await lockSvc.authenticate();
       if (mounted && ok) {
         setState(() {
           _locked = false;
           _privacyShield = false;
         });
+        if (_pendingLoggerUntilUnlocked) {
+          _pendingLoggerUntilUnlocked = false;
+          _openQuickLoggerFromDeepLink();
+        }
       }
     } finally {
       _authenticating = false;
@@ -286,6 +325,7 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    AndroidWidgetService.channel.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     _router.dispose();
     _profileSubscription.close();
@@ -332,22 +372,29 @@ class _LuaAppState extends ConsumerState<LuaApp> with WidgetsBindingObserver {
         final shieldActive = _locked || _privacyShield;
         // Mantener siempre la misma estructura de árbol (Stack) para preservar la
         // identidad del Navigator, diálogos y formularios al activar escudo/bloqueo.
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            ExcludeSemantics(
-              excluding: shieldActive,
-              child: AbsorbPointer(absorbing: shieldActive, child: content),
-            ),
-            if (_locked)
-              Positioned.fill(
-                child: _BiometricLockOverlay(onUnlock: _attemptUnlock),
-              )
-            else if (_privacyShield)
-              const Positioned.fill(
-                child: _PrivacyShieldOverlay(),
+        // PopScope y FocusScope impiden navegar con Atrás o teclado tras el candado.
+        return PopScope(
+          canPop: !shieldActive,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              FocusScope(
+                canRequestFocus: !shieldActive,
+                child: ExcludeSemantics(
+                  excluding: shieldActive,
+                  child: AbsorbPointer(absorbing: shieldActive, child: content),
+                ),
               ),
-          ],
+              if (_locked)
+                Positioned.fill(
+                  child: _BiometricLockOverlay(onUnlock: _attemptUnlock),
+                )
+              else if (_privacyShield)
+                const Positioned.fill(
+                  child: _PrivacyShieldOverlay(),
+                ),
+            ],
+          ),
         );
       },
     );

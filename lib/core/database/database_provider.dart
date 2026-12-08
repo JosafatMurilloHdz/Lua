@@ -245,9 +245,15 @@ class PeriodDomainService {
     final safeStart = LocalDateUtil.compare(startDateIso, todayIso) > 0
         ? todayIso
         : startDateIso;
-    final safeEnd = endDateIso != null && LocalDateUtil.compare(endDateIso, safeStart) < 0
-        ? safeStart
-        : endDateIso;
+    String? safeEnd = endDateIso;
+    if (safeEnd != null) {
+      if (LocalDateUtil.compare(safeEnd, todayIso) > 0) {
+        safeEnd = todayIso;
+      }
+      if (LocalDateUtil.compare(safeEnd, safeStart) < 0) {
+        safeEnd = safeStart;
+      }
+    }
 
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     return _db.transaction(() async {
@@ -336,7 +342,7 @@ class PeriodDomainService {
     });
   }
 
-  /// Cierra un periodo abierto en la fecha indicada (garantiza `endDateIso >= fechaInicio`).
+  /// Cierra un periodo abierto en la fecha indicada (garantiza `fechaInicio <= endDateIso <= todayIso`).
   Future<void> endPeriod({
     required int periodId,
     required String endDateIso,
@@ -345,9 +351,13 @@ class PeriodDomainService {
           ..where((t) => t.idPeriodo.equals(periodId)))
         .getSingleOrNull();
     if (existing == null) return;
-    final safeEnd = LocalDateUtil.compare(endDateIso, existing.fechaInicio) < 0
-        ? existing.fechaInicio
+    final todayIso = LocalDateUtil.todayIso();
+    var safeEnd = LocalDateUtil.compare(endDateIso, todayIso) > 0
+        ? todayIso
         : endDateIso;
+    if (LocalDateUtil.compare(safeEnd, existing.fechaInicio) < 0) {
+      safeEnd = existing.fechaInicio;
+    }
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await (_db.update(_db.periodosConfirmados)
           ..where((t) => t.idPeriodo.equals(periodId)))
@@ -360,9 +370,8 @@ class PeriodDomainService {
   }
 
   /// Edita las fechas reales de un periodo confirmado (UI-044): ni el inicio
-  /// ni el fin pueden ser futuros, y el fin nunca puede ser anterior al
-  /// inicio. `endDateIso == null` deja el periodo abierto. El resto de los
-  /// periodos no se toca.
+  /// ni el fin pueden ser futuros, el fin nunca puede ser anterior al inicio,
+  /// y no se deja abierto un periodo histórico cuando ya existe uno posterior.
   Future<void> updatePeriodDates({
     required int periodId,
     required String startDateIso,
@@ -380,6 +389,24 @@ class PeriodDomainService {
         safeEnd = safeStart;
       }
     }
+    // Si existe un periodo posterior, nunca dejar este periodo abierto ni
+    // solapado sobre su fecha de inicio.
+    final laterPeriods = await (_db.select(_db.periodosConfirmados)
+          ..where((t) =>
+              t.idPeriodo.isNotValue(periodId) &
+              t.fechaInicio.isBiggerThanValue(safeStart))
+          ..orderBy([(t) => OrderingTerm.asc(t.fechaInicio)])
+          ..limit(1))
+        .get();
+    if (laterPeriods.isNotEmpty) {
+      final dayBeforeNext = LocalDateUtil.addDays(laterPeriods.first.fechaInicio, -1);
+      if (safeEnd == null || LocalDateUtil.compare(safeEnd, dayBeforeNext) > 0) {
+        safeEnd = LocalDateUtil.compare(dayBeforeNext, safeStart) < 0
+            ? safeStart
+            : dayBeforeNext;
+      }
+    }
+
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await (_db.update(_db.periodosConfirmados)
           ..where((t) => t.idPeriodo.equals(periodId)))
@@ -400,9 +427,12 @@ class PeriodDomainService {
     required String bleedingType,
     bool startPeriodIfFlow = false,
   }) async {
+    final todayIso = LocalDateUtil.todayIso();
+    final safeDate =
+        LocalDateUtil.compare(dateIso, todayIso) > 0 ? todayIso : dateIso;
     await _db.transaction(() async {
       await _syncDailyBleedingFact(
-        dateIso: dateIso,
+        dateIso: safeDate,
         intensity: intensity,
         isSpotting: isSpotting,
         bleedingType: bleedingType,
@@ -412,16 +442,25 @@ class PeriodDomainService {
         final periods = await (_db.select(_db.periodosConfirmados)
               ..orderBy([(t) => OrderingTerm.desc(t.fechaInicio)]))
             .get();
+        // Respeta episodios ya cubiertos: ya sea un periodo cerrado que cubre
+        // la fecha, o el periodo abierto en curso (hasta 21 días) para no partir
+        // un sangrado prolongado en dos periodos falsos.
         final active = periods.cast<PeriodosConfirmado?>().firstWhere(
-              (p) =>
-                  p != null &&
-                  LocalDateUtil.compare(dateIso, p.fechaInicio) >= 0 &&
-                  LocalDateUtil.daysBetween(p.fechaInicio, dateIso) <= 9,
+              (p) {
+                if (p == null) return false;
+                if (LocalDateUtil.compare(safeDate, p.fechaInicio) < 0) {
+                  return false;
+                }
+                if (p.fechaFin != null) {
+                  return LocalDateUtil.compare(safeDate, p.fechaFin!) <= 0;
+                }
+                return LocalDateUtil.daysBetween(p.fechaInicio, safeDate) <= 21;
+              },
               orElse: () => null,
             );
         if (active == null) {
           await startPeriod(
-            startDateIso: dateIso,
+            startDateIso: safeDate,
             bleedingIntensity: intensity,
             bleedingType: bleedingType,
           );

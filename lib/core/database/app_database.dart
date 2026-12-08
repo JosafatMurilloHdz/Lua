@@ -54,18 +54,20 @@ class AppDatabase extends _$AppDatabase {
     return dbFile.exists();
   }
 
-  /// Elimina los archivos locales de la base de datos (`.db`, `-wal`, `-shm`) tras confirmación explícita.
+  /// Elimina los archivos locales de la base de datos (`.db`, `-wal`, `-shm`, `-journal`) tras confirmación explícita.
   static Future<void> deleteDatabaseFiles({
     String dbFileName = defaultDbFileName,
   }) async {
     final docsDir = await getApplicationDocumentsDirectory();
-    for (final suffix in const ['', '-wal', '-shm']) {
+    for (final suffix in const ['', '-wal', '-shm', '-journal']) {
       final f = File(p.join(docsDir.path, '$dbFileName$suffix'));
       if (await f.exists()) {
         await f.delete();
       }
     }
   }
+
+  static final RegExp _hex64KeyRegex = RegExp(r'^[0-9a-fA-F]{64}$');
 
   /// Abre la base de datos cifrada con SQLCipher (AES-256) y modo WAL en Android.
   /// Configura `openCipherOnAndroid` dentro del isolate en segundo plano de Drift y
@@ -74,6 +76,11 @@ class AppDatabase extends _$AppDatabase {
     required String encryptionKeyHex,
     String dbFileName = defaultDbFileName,
   }) async {
+    if (!_hex64KeyRegex.hasMatch(encryptionKeyHex)) {
+      throw ArgumentError(
+        'La llave de cifrado debe medir exactamente 64 caracteres hexadecimales (256 bits).',
+      );
+    }
     if (Platform.isAndroid) {
       open.overrideFor(OperatingSystem.android, openCipherOnAndroid);
       await applyWorkaroundToOpenSqlCipherOnOldAndroidVersions();
@@ -87,8 +94,7 @@ class AppDatabase extends _$AppDatabase {
       isolateSetup: _setupSqlCipherIsolate,
       setup: (rawDb) {
         // 1. Aplicar la llave criptográfica de 256 bits PRIMERO (requisito de SQLCipher)
-        final safeKey = encryptionKeyHex.replaceAll("'", '');
-        rawDb.execute("PRAGMA key = \"x'$safeKey'\";");
+        rawDb.execute("PRAGMA key = \"x'$encryptionKeyHex'\";");
 
         // 2. Verificación activa obligatoria de SQLCipher
         final versionResult = rawDb.select('PRAGMA cipher_version;');
@@ -123,15 +129,58 @@ class AppDatabase extends _$AppDatabase {
   factory AppDatabase.forTesting(QueryExecutor executor) => AppDatabase(executor);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  /// Índices de consulta y unicidad lógica introducidos en v2.
+  /// 100 % retrocompatible con OTA y respaldos JSON v1 (no altera columnas).
+  Future<void> _createV2Indexes() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_periodos_fecha_inicio '
+      'ON periodos_confirmados(fecha_inicio)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_fluidos_fecha '
+      'ON fluidos_registrados(fecha)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_intimidad_fecha '
+      'ON eventos_intimidad(fecha)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_sintomas_fecha_codigo '
+      'ON sintomas_y_anomalias(fecha, codigo_sintoma)',
+    );
+    await customStatement(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_estado_respaldo_proveedor '
+      'ON estado_respaldo_nube(proveedor)',
+    );
+  }
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
           await m.createAll();
+          await _createV2Indexes();
         },
         onUpgrade: (m, from, to) async {
-          // Futuras migraciones versionadas de Drift se añadirán aquí con pruebas unitarias.
+          if (from < 2) {
+            // Deduplicar posibles filas repetidas antes de crear índice único
+            // por proveedor en estado_respaldo_nube (conservando la más reciente).
+            await customStatement(
+              'DELETE FROM estado_respaldo_nube '
+              'WHERE id NOT IN ('
+              '  SELECT MAX(id) FROM estado_respaldo_nube GROUP BY proveedor'
+              ')',
+            );
+            // Deduplicar fluidos repetidos en la misma fecha (conservando el último).
+            await customStatement(
+              'DELETE FROM fluidos_registrados '
+              'WHERE id NOT IN ('
+              '  SELECT MAX(id) FROM fluidos_registrados GROUP BY fecha'
+              ')',
+            );
+            await _createV2Indexes();
+          }
         },
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON;');
@@ -140,13 +189,15 @@ class AppDatabase extends _$AppDatabase {
 
   /// Garantiza que siempre exista una fila base en `perfil_usuaria`.
   Future<PerfilUsuariaData> ensureDefaultProfile() async {
-    final existing = await (select(perfilUsuaria)
-          ..orderBy([(t) => OrderingTerm.asc(t.id)])
-          ..limit(1))
-        .getSingleOrNull();
-    if (existing != null) return existing;
-    final id = await into(perfilUsuaria).insert(const PerfilUsuariaCompanion());
-    return (select(perfilUsuaria)..where((t) => t.id.equals(id))).getSingle();
+    return transaction(() async {
+      final existing = await (select(perfilUsuaria)
+            ..orderBy([(t) => OrderingTerm.asc(t.id)])
+            ..limit(1))
+          .getSingleOrNull();
+      if (existing != null) return existing;
+      final id = await into(perfilUsuaria).insert(const PerfilUsuariaCompanion());
+      return (select(perfilUsuaria)..where((t) => t.id.equals(id))).getSingle();
+    });
   }
 
   /// Devuelve true si existe al menos un hecho clínico de la usuaria

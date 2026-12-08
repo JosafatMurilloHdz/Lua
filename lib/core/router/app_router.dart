@@ -36,6 +36,9 @@ GoRouter buildLuaRouter({required ValueListenable<bool> onboardingCompleted}) {
       if (uri.path == '/' || uri.path.isEmpty) {
         return defaultRoute();
       }
+      if (!completed && uri.path != '/onboarding' && uri.path != '/catalogo') {
+        return '/onboarding';
+      }
       return null;
     },
     errorBuilder: (context, state) => onboardingCompleted.value
@@ -105,27 +108,37 @@ GoRouter buildLuaRouter({required ValueListenable<bool> onboardingCompleted}) {
 
 /// Barra inferior fija de 4 pestañas (Hoy, Calendario, Mi Cuerpo, Perfil)
 /// con botón central elevado (+) de acción rápida para abrir el registro diario.
-class _LuaMainNavigationShell extends StatelessWidget {
+class _LuaMainNavigationShell extends StatefulWidget {
   const _LuaMainNavigationShell({required this.navigationShell});
 
   final StatefulNavigationShell navigationShell;
 
+  @override
+  State<_LuaMainNavigationShell> createState() =>
+      _LuaMainNavigationShellState();
+}
+
+class _LuaMainNavigationShellState extends State<_LuaMainNavigationShell> {
+  bool _loggerOpen = false;
+
   void _openQuickLogger(BuildContext context) {
+    if (_loggerOpen) return;
+    _loggerOpen = true;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => const DailyLoggerSheet(),
-    );
+    ).whenComplete(() => _loggerOpen = false);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final idx = navigationShell.currentIndex;
+    final idx = widget.navigationShell.currentIndex;
 
     return Scaffold(
-      body: navigationShell,
+      body: widget.navigationShell,
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       floatingActionButton: FloatingActionButton(
         tooltip: 'Registro rápido de hoy',
@@ -140,7 +153,7 @@ class _LuaMainNavigationShell extends StatelessWidget {
         shape: const CircularNotchedRectangle(),
         notchMargin: 8,
         padding: const EdgeInsets.symmetric(horizontal: 4),
-        height: 68,
+        height: 72,
         child: Row(
           children: [
             Expanded(
@@ -149,7 +162,7 @@ class _LuaMainNavigationShell extends StatelessWidget {
                 selectedIcon: Icons.nightlight_round,
                 label: 'Hoy',
                 selected: idx == 0,
-                onTap: () => navigationShell.goBranch(0),
+                onTap: () => widget.navigationShell.goBranch(0),
               ),
             ),
             Expanded(
@@ -158,17 +171,17 @@ class _LuaMainNavigationShell extends StatelessWidget {
                 selectedIcon: Icons.calendar_month_rounded,
                 label: 'Calendario',
                 selected: idx == 1,
-                onTap: () => navigationShell.goBranch(1),
+                onTap: () => widget.navigationShell.goBranch(1),
               ),
             ),
-            const SizedBox(width: 48), // Espacio para el botón elevado (+)
+            const SizedBox(width: 56), // Espacio para el botón elevado (+)
             Expanded(
               child: _NavTabItem(
                 icon: Icons.favorite_outline_rounded,
                 selectedIcon: Icons.favorite_rounded,
                 label: 'Mi Cuerpo',
                 selected: idx == 2,
-                onTap: () => navigationShell.goBranch(2),
+                onTap: () => widget.navigationShell.goBranch(2),
               ),
             ),
             Expanded(
@@ -177,7 +190,7 @@ class _LuaMainNavigationShell extends StatelessWidget {
                 selectedIcon: Icons.person_rounded,
                 label: 'Perfil',
                 selected: idx == 3,
-                onTap: () => navigationShell.goBranch(3),
+                onTap: () => widget.navigationShell.goBranch(3),
               ),
             ),
           ],
@@ -208,27 +221,33 @@ class _NavTabItem extends StatelessWidget {
         ? Theme.of(context).colorScheme.primary
         : Theme.of(context).colorScheme.onSurfaceVariant;
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(selected ? selectedIcon : icon, color: color, size: 23),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: color,
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: label,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(selected ? selectedIcon : icon, color: color, size: 24),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: color,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

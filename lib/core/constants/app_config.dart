@@ -46,11 +46,14 @@ class LocalDateUtil {
     if (parts.length != 3) {
       throw FormatException('Fecha inválida, se esperaba YYYY-MM-DD: $iso');
     }
-    return DateTime.utc(
-      int.parse(parts[0]),
-      int.parse(parts[1]),
-      int.parse(parts[2]),
-    );
+    final y = int.parse(parts[0]);
+    final m = int.parse(parts[1]);
+    final d = int.parse(parts[2]);
+    final dt = DateTime.utc(y, m, d);
+    if (dt.year != y || dt.month != m || dt.day != d) {
+      throw FormatException('Fecha calendario inexistente: $iso');
+    }
+    return dt;
   }
 
   static String addDays(String iso, int days) {

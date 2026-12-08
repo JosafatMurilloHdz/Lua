@@ -16,10 +16,15 @@ class ReminderAlarmService {
   final BiometricLockService? _biometricLockService;
 
   Future<bool> requestNotificationPermission() async {
+    _biometricLockService?.markInternalOsIntentInProgress();
     try {
       return await _channel.invokeMethod<bool>('requestNotificationPermission') ?? true;
     } on MissingPluginException {
       return true;
+    } on PlatformException {
+      return false;
+    } finally {
+      _biometricLockService?.finishInternalOsIntent();
     }
   }
 
@@ -44,8 +49,8 @@ class ReminderAlarmService {
     final rows = await db.select(db.recordatoriosProgramados).get();
     final payload = rows.map((r) {
       final parts = r.horaLocal.split(':');
-      final hour = parts.isNotEmpty ? int.tryParse(parts[0]) ?? 21 : 21;
-      final minute = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+      final hour = (parts.isNotEmpty ? int.tryParse(parts[0]) ?? 21 : 21).clamp(0, 23);
+      final minute = (parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0).clamp(0, 59);
       return <String, dynamic>{
         'id': r.id,
         'title': 'Lúa',
@@ -54,6 +59,7 @@ class ReminderAlarmService {
             : r.textoDiscreto.trim(),
         'hour': hour,
         'minute': minute,
+        'daysOfWeek': r.diasSemana,
         'active': r.activo,
       };
     }).toList();
@@ -65,6 +71,8 @@ class ReminderAlarmService {
       );
     } on MissingPluginException {
       // No-op fuera de Android
+    } on PlatformException {
+      // No bloquear la UI si el programador nativo falla
     }
   }
 }

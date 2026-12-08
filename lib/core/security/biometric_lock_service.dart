@@ -13,16 +13,16 @@ class BiometricLockService {
   static const Duration _maxInternalIntentAge = Duration(seconds: 90);
   static const Duration _maxFireAndForgetAge = Duration(seconds: 15);
 
-  DateTime? _backgroundSince;
+  final Stopwatch _backgroundWatch = Stopwatch();
+  final Stopwatch _internalIntentWatch = Stopwatch();
   bool _suppressNextResumeLock = false;
   bool _pausedDuringInternalIntent = false;
-  DateTime? _internalIntentMarkedAt;
   Duration _currentIntentMaxAge = _maxInternalIntentAge;
 
   bool get isInternalIntentInProgress {
     if (!_suppressNextResumeLock) return false;
-    final markedAt = _internalIntentMarkedAt;
-    if (markedAt != null && DateTime.now().difference(markedAt) > _currentIntentMaxAge) {
+    if (_internalIntentWatch.isRunning &&
+        _internalIntentWatch.elapsed > _currentIntentMaxAge) {
       _clearInternalIntent();
       return false;
     }
@@ -34,7 +34,9 @@ class BiometricLockService {
   void markInternalOsIntentInProgress() {
     _suppressNextResumeLock = true;
     _pausedDuringInternalIntent = false;
-    _internalIntentMarkedAt = DateTime.now();
+    _internalIntentWatch
+      ..reset()
+      ..start();
     _currentIntentMaxAge = _maxInternalIntentAge;
   }
 
@@ -44,7 +46,9 @@ class BiometricLockService {
   void markFireAndForgetOsIntent() {
     _suppressNextResumeLock = true;
     _pausedDuringInternalIntent = false;
-    _internalIntentMarkedAt = DateTime.now();
+    _internalIntentWatch
+      ..reset()
+      ..start();
     _currentIntentMaxAge = _maxFireAndForgetAge;
   }
 
@@ -60,7 +64,9 @@ class BiometricLockService {
   void _clearInternalIntent() {
     _suppressNextResumeLock = false;
     _pausedDuringInternalIntent = false;
-    _internalIntentMarkedAt = null;
+    _internalIntentWatch
+      ..stop()
+      ..reset();
   }
 
   void onAppPaused() {
@@ -70,7 +76,9 @@ class BiometricLockService {
       _currentIntentMaxAge = _maxInternalIntentAge;
       return;
     }
-    _backgroundSince = DateTime.now();
+    _backgroundWatch
+      ..reset()
+      ..start();
   }
 
   /// Devuelve true si se excedió el tiempo de gracia y debe bloquearse la vista al reanudar.
@@ -80,13 +88,17 @@ class BiometricLockService {
   }) {
     if (isInternalIntentInProgress) {
       _clearInternalIntent();
-      _backgroundSince = null;
+      _backgroundWatch
+        ..stop()
+        ..reset();
       return false;
     }
+    if (!_backgroundWatch.isRunning) return false;
+    final elapsed = _backgroundWatch.elapsed.inSeconds;
+    _backgroundWatch
+      ..stop()
+      ..reset();
     if (!biometricEnabled) return false;
-    if (_backgroundSince == null) return false;
-    final elapsed = DateTime.now().difference(_backgroundSince!).inSeconds;
-    _backgroundSince = null;
     return elapsed >= gracePeriodSeconds;
   }
 
