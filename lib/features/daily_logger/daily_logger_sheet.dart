@@ -9,6 +9,7 @@ import '../../core/constants/app_config.dart';
 import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
 import '../../core/ui/lua_button.dart';
 import '../../core/ui/lua_empty_state.dart';
 import '../../shared/widgets/incognito_text_field.dart';
@@ -28,7 +29,7 @@ class DailyLoggerSheet extends ConsumerStatefulWidget {
 }
 
 /// Fases del guardado del registro rápido (máquina de estados de confianza).
-enum _SavePhase { ocioso, guardando, guardado, error }
+enum _SavePhase { oscioso, guardando, guardado, error }
 
 class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   late final AppDatabase _db;
@@ -61,11 +62,25 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   final Map<String, int> _symptomIntensity = {};
   final Map<String, String> _symptomCategory = {};
 
+  /// Última intensidad PERSISTIDA por síntoma (la que está en la base): es la
+  /// referencia real para revertir errores y ofrecer deshacer — el valor en
+  /// vivo cambia durante el arrastre del slider antes de onChangeEnd.
+  final Map<String, int> _persistedSymptomIntensity = {};
+
   /// Sección "Avanzado" colapsada por defecto (UI-008).
   bool _advancedExpanded = false;
 
   /// Error inline de temperatura basal (UI-006).
   String? _tempErrorText;
+
+  /// Estado PERSISTIDO del flag "olvido de toma": permite detectar la
+  /// transición false→true y no repetir el diálogo de anticoncepción de
+  /// emergencia en cada actualización de banderas.
+  bool _wasMissedContraceptive = false;
+
+  /// Controlador del buscador: permite limpiar el texto visible, no solo el
+  /// estado interno de búsqueda.
+  final _searchCtrl = TextEditingController();
 
   static const _moodOptions = <(String code, String label, IconData icon)>[
     ('tranquila', 'Tranquila', Icons.spa_rounded),
@@ -233,10 +248,12 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         _hadOrgasm = intimacy.huboOrgasmo;
         _painDuringSex = intimacy.dolorOSangrado;
         _missedContraceptive = intimacy.olvidoAnticonceptivo;
+        _wasMissedContraceptive = intimacy.olvidoAnticonceptivo;
       }
       for (final s in syms) {
         _selectedSymptoms.add(s.codigoSintoma);
         _symptomIntensity[s.codigoSintoma] = s.intensidad1A10;
+        _persistedSymptomIntensity[s.codigoSintoma] = s.intensidad1A10;
         _symptomCategory[s.codigoSintoma] = s.categoria;
         if (s.codigoSintoma == 'colicos') {
           _crampIntensity = s.intensidad1A10;
@@ -571,7 +588,15 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       final removedIntensity = existing?.intensidad1A10 ?? intensity;
       final removedCategory = existing?.categoria ?? category;
       if (!mounted) return;
-      setState(() => _selectedSymptoms.remove(code));
+      setState(() {
+        _selectedSymptoms.remove(code);
+        // El chip de cólicos y el slider permanecen sincronizados (bug de
+        // desincronía): quitar el chip pone la escala en 0.
+        if (code == 'colicos') {
+          _crampIntensity = 0;
+          _symptomIntensity.remove('colicos');
+        }
+      });
       final ok = await _runSave(
         () async {
           await (_db.delete(_db.sintomasYAnomalias)
@@ -581,9 +606,18 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         successMsg: 'Síntoma eliminado',
       );
       if (!ok) {
-        if (mounted) setState(() => _selectedSymptoms.add(code));
+        if (mounted) {
+          setState(() {
+            _selectedSymptoms.add(code);
+            if (code == 'colicos') {
+              _crampIntensity = removedIntensity;
+              _symptomIntensity['colicos'] = removedIntensity;
+            }
+          });
+        }
         return;
       }
+      _persistedSymptomIntensity.remove(code);
       _offerUndo(
         message: 'Se eliminó “${_labelForSymptomCode(code)}”',
         onUndo: () => _toggleSymptom(
@@ -595,11 +629,17 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         ),
       );
     } else {
-      setState(() => _selectedSymptoms.add(code));
-      // Registra categoría e intensidad por síntoma (UI-010): permite ajustar
-      // la intensidad de cada síntoma seleccionado después del toque.
-      _symptomCategory[code] = category;
-      _symptomIntensity[code] = intensity;
+      setState(() {
+        _selectedSymptoms.add(code);
+        // Registra categoría e intensidad por síntoma (UI-010): permite ajustar
+        // la intensidad de cada síntoma seleccionado después del toque.
+        _symptomCategory[code] = category;
+        _symptomIntensity[code] = intensity;
+        // El chip de cólicos y el slider permanecen sincronizados.
+        if (code == 'colicos') {
+          _crampIntensity = intensity;
+        }
+      });
       final ok = await _runSave(
         () async {
           await _db.into(_db.sintomasYAnomalias).insert(
@@ -616,9 +656,18 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         successMsg: 'Guardado al instante',
       );
       if (!ok) {
-        if (mounted) setState(() => _selectedSymptoms.remove(code));
+        if (mounted) {
+          setState(() {
+            _selectedSymptoms.remove(code);
+            if (code == 'colicos') {
+              _crampIntensity = 0;
+              _symptomIntensity.remove('colicos');
+            }
+          });
+        }
         return;
       }
+      _persistedSymptomIntensity[code] = intensity;
       // Ninguna anomalía se guarda sin retroalimentación de salud (UI-012).
       if (showHealthFeedback && category == 'anomalia') {
         final guidance = _anomalyGuidance[code];
@@ -630,13 +679,17 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   }
 
   Future<void> _saveCrampSlider(int val) async {
-    final prevVal = _crampIntensity;
+    // Valor previo REAL: lo persistido en la base, no el estado en vivo que
+    // ya cambió durante el arrastre (bug de reversión/deshacer).
+    final prevVal = _persistedSymptomIntensity['colicos'] ?? 0;
     setState(() {
       _crampIntensity = val;
       if (val > 0) {
         _selectedSymptoms.add('colicos');
+        _symptomIntensity['colicos'] = val;
       } else {
         _selectedSymptoms.remove('colicos');
+        _symptomIntensity.remove('colicos');
       }
     });
     final ok = await _runSave(
@@ -665,13 +718,16 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
           _crampIntensity = prevVal;
           if (prevVal > 0) {
             _selectedSymptoms.add('colicos');
+            _symptomIntensity['colicos'] = prevVal;
           } else {
             _selectedSymptoms.remove('colicos');
+            _symptomIntensity.remove('colicos');
           }
         });
       }
       return;
     }
+    _persistedSymptomIntensity['colicos'] = val;
     if (prevVal > 0 && val == 0) {
       // Bajar la escala a 0 elimina el síntoma: se ofrece deshacer.
       _offerUndo(
@@ -684,13 +740,16 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   /// Intensidad de cualquier síntoma seleccionado (UI-010): persiste la escala
   /// 0–10 del síntoma sin borrar su categoría. 0 lo elimina, con deshacer.
   Future<void> _saveSymptomIntensity(String code, int val) async {
-    final prevVal = _symptomIntensity[code] ?? 4;
-    setState(() => _symptomIntensity[code] = val);
-    if (val == 0) {
-      setState(() => _selectedSymptoms.remove(code));
-    } else {
-      setState(() => _selectedSymptoms.add(code));
-    }
+    // Valor previo REAL: lo persistido, no el estado en vivo del arrastre.
+    final prevVal = _persistedSymptomIntensity[code] ?? 4;
+    setState(() {
+      _symptomIntensity[code] = val;
+      if (val > 0) {
+        _selectedSymptoms.add(code);
+      } else {
+        _selectedSymptoms.remove(code);
+      }
+    });
     final category = _symptomCategory[code] ?? 'fisico';
     final ok = await _runSave(
       () async {
@@ -725,6 +784,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       }
       return;
     }
+    _persistedSymptomIntensity[code] = val;
     if (prevVal > 0 && val == 0) {
       _offerUndo(
         message: 'Intensidad en 0: síntoma eliminado',
@@ -760,6 +820,11 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       if (mounted) setState(() => _selectedIntimacy = prevProtection);
       return;
     }
+    // Transición del olvido capturada ANTES de actualizar el flag persistido:
+    // el diálogo de emergencia no se repite en cada cambio de libido/orgasmo.
+    final missedJustActivated =
+        _missedContraceptive && !_wasMissedContraceptive;
+    _wasMissedContraceptive = _missedContraceptive;
     if (prevProtection != null && protection != prevProtection) {
       // Se reemplazó o eliminó una protección existente: se ofrece deshacer.
       // (Las actualizaciones de banderas con la misma protección no son
@@ -772,10 +837,9 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       );
     }
     // Anticoncepción de emergencia dentro del sheet cuando procede (UI-013):
-    // solo al cambiar la protección o activar un olvido, no en cada actualización
-    // de banderas (orgasmo, dolor) con la misma protección.
+    // solo al cambiar la protección o cuando el olvido pasa de false a true.
     final protectionChanged = protection != prevProtection;
-    if (protectionChanged || _missedContraceptive) {
+    if (protectionChanged || missedJustActivated) {
       await _maybeShowEmergencyContraceptionInfo(protection);
     }
   }
@@ -847,6 +911,13 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     final iso = LocalDateUtil.toIso(picked);
     if (iso == _dateIso || !mounted) return;
 
+    // Cancela el debounce pendiente de la fecha anterior ANTES de cambiar la
+    // fecha (bug: el timer disparaba tras el cambio y sobrescribía con campos
+    // ya limpiados las notas de la nueva fecha). También invalida cualquier
+    // deshacer ofrecido: restauraría datos en la fecha equivocada.
+    _bioSaveDebounce?.cancel();
+    _undoToken++;
+
     // Resetea el estado visual antes de cargar la fecha elegida: nunca se
     // muestran datos de la fecha anterior (ni se pierden los ya guardados).
     setState(() {
@@ -863,11 +934,13 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       _libido = 'normal';
       _hadOrgasm = false;
       _painDuringSex = false;
+      _wasMissedContraceptive = false;
       _missedContraceptive = false;
       _crampIntensity = 0;
       _tempErrorText = null;
       _selectedSymptoms.clear();
       _symptomIntensity.clear();
+      _persistedSymptomIntensity.clear();
       _symptomCategory.clear();
       _tempCtrl.clear();
       _notesCtrl.clear();
@@ -914,8 +987,16 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   /// desde `dispose` para vaciar el debounce al cerrar la hoja.
   Future<void> _persistBioAndNotes() async {
     final rawTemp = double.tryParse(_tempCtrl.text.replaceAll(',', '.').trim());
-    // Solo persistir temperatura basal dentro de rango fisiológico válido (34.5 °C - 41.0 °C)
-    final temp = (rawTemp != null && rawTemp >= 34.5 && rawTemp <= 41.0) ? rawTemp : null;
+    // Temperatura basal: dentro de rango se guarda; campo vacío se limpia;
+    // inválida NO sobrescribe el valor válido previo (Value.absent).
+    final Value<double?> tempValue;
+    if (rawTemp == null) {
+      tempValue = const Value(null);
+    } else if (rawTemp >= 34.5 && rawTemp <= 41.0) {
+      tempValue = Value(rawTemp);
+    } else {
+      tempValue = const Value.absent();
+    }
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await _db.into(_db.registrosDiarios).insertOnConflictUpdate(
           RegistrosDiariosCompanion(
@@ -923,7 +1004,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
             intensidadSangrado: Value(_bleedingIntensity),
             esSpotting: Value(_isSpotting),
             tipoSangrado: Value(_bleedingType),
-            temperaturaBasal: Value(temp),
+            temperaturaBasal: tempValue,
             testLhResultado: Value(_lhResult),
             notasPrivadas: Value(_notesCtrl.text.trim()),
             actualizadoEn: Value(nowUtc),
@@ -944,6 +1025,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     }
     _tempCtrl.dispose();
     _notesCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -1048,6 +1130,7 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
                 child: IncognitoTextField(
+                  controller: _searchCtrl,
                   onChanged: (v) => setState(() => _searchQuery = v),
                   decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.search_rounded),
@@ -1078,7 +1161,12 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                         action: LuaButton.text(
                           label: 'Limpiar búsqueda',
                           icon: Icons.clear_rounded,
-                          onPressed: () => setState(() => _searchQuery = ''),
+                          // Limpia también el texto visible del campo, no solo
+                          // el estado interno de búsqueda (bug reportado).
+                          onPressed: () => setState(() {
+                            _searchQuery = '';
+                            _searchCtrl.clear();
+                          }),
                         ),
                         expanded: false,
                       ),
@@ -1534,9 +1622,13 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       checkmarkColor: Colors.white,
       onSelected: (_) => onTap(),
     );
-    // Movimiento reducido (UI-014): sin rebote cuando el sistema lo pide; el
-    // chip queda plenamente funcional y accesible sin animación.
-    if (MediaQuery.of(context).disableAnimations) {
+    // Movimiento reducido (UI-014): preferencia de la usuaria O del sistema;
+    // sin rebote, el chip queda plenamente funcional y accesible.
+    final reducedMotion = LuaMotion.reducedMotionOf(
+      context,
+      ref.read(userProfileProvider).valueOrNull?.animacionesReducidas ?? false,
+    );
+    if (reducedMotion) {
       return chip;
     }
     return AnimatedScale(

@@ -359,8 +359,8 @@ class PeriodDomainService {
     );
   }
 
-  /// Edita las fechas reales de un periodo confirmado (UI-044): el inicio
-  /// nunca puede ser futuro y el fin, si existe, nunca puede ser anterior al
+  /// Edita las fechas reales de un periodo confirmado (UI-044): ni el inicio
+  /// ni el fin pueden ser futuros, y el fin nunca puede ser anterior al
   /// inicio. `endDateIso == null` deja el periodo abierto. El resto de los
   /// periodos no se toca.
   Future<void> updatePeriodDates({
@@ -372,8 +372,13 @@ class PeriodDomainService {
     final safeStart =
         LocalDateUtil.compare(startDateIso, todayIso) > 0 ? todayIso : startDateIso;
     String? safeEnd = endDateIso;
-    if (safeEnd != null && LocalDateUtil.compare(safeEnd, safeStart) < 0) {
-      safeEnd = safeStart;
+    if (safeEnd != null) {
+      if (LocalDateUtil.compare(safeEnd, todayIso) > 0) {
+        safeEnd = todayIso;
+      }
+      if (LocalDateUtil.compare(safeEnd, safeStart) < 0) {
+        safeEnd = safeStart;
+      }
     }
     final nowUtc = DateTime.now().toUtc().toIso8601String();
     await (_db.update(_db.periodosConfirmados)

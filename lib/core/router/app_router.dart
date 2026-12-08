@@ -50,10 +50,13 @@ GoRouter buildLuaRouter({required ValueListenable<bool> onboardingCompleted}) {
       ),
       // Catálogo de componentes (PLAN.md Fase 0): revisión visual en claro y
       // oscuro de la biblioteca compartida. Fuera de la navegación inferior.
-      GoRoute(
-        path: '/catalogo',
-        builder: (context, state) => const LuaComponentCatalogScreen(),
-      ),
+      // Solo en debug (deuda de revisión): es una herramienta interna y no debe
+      // existir en builds de producción.
+      if (kDebugMode)
+        GoRoute(
+          path: '/catalogo',
+          builder: (context, state) => const LuaComponentCatalogScreen(),
+        ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
           return _LuaMainNavigationShell(navigationShell: navigationShell);

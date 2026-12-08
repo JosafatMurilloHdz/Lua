@@ -17,6 +17,7 @@ import '../../core/security/local_key_manager.dart';
 import '../../core/security/reminder_alarm_service.dart';
 import '../../core/security/screen_security_service.dart';
 import '../../core/theme/lua_theme.dart';
+import '../../core/theme/lua_tokens.dart';
 import '../../core/ui/lua_section_header.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 import '../cloud_sync/backup_payload_service.dart';
@@ -615,7 +616,10 @@ class ProfileScreen extends ConsumerWidget {
   /// Ejecuta una operación larga con diálogo de progreso no descartable
   /// (UI-052): bloquea interacciones durante cifrado/descifrado y cierra el
   /// diálogo pase lo que pase, incluso si la operación falla.
-  Future<T?> _runWithProgress<T>(BuildContext context, Future<T> operation) async {
+  Future<T?> _runWithProgress<T>(
+    BuildContext context,
+    Future<T> Function() operation,
+  ) async {
     final navigator = Navigator.of(context, rootNavigator: true);
     final dialogShown = Completer<void>();
     unawaited(
@@ -865,30 +869,46 @@ class ProfileScreen extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (activeMethodCode != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: LuaColors.pregnancyPostpartum.background,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.info_outline_rounded,
-                          color: LuaColors.pregnancyPostpartum.accessibleText,
+                  Builder(
+                    builder: (ctx) {
+                      // Colores por brillo (bug de contraste reportado): el
+                      // banner claro con texto de tema oscuro era ilegible.
+                      final bright = Theme.of(ctx).brightness;
+                      final bannerBg = bright == Brightness.dark
+                          ? LuaColors.pregnancyPostpartum.surfaceTint
+                          : LuaColors.pregnancyPostpartum.background;
+                      final bannerFg = bright == Brightness.dark
+                          ? LuaDarkPalettes.pregnancyPostpartum.accessibleText
+                          : LuaColors.pregnancyPostpartum.accessibleText;
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: bannerBg,
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            isContraceptive
-                                ? 'Se desactivará tu método actual (${_methodLabel(activeMethodCode)}) y se registrará la configuración que elijas aquí.'
-                                : 'Se desactivará tu método actual (${_methodLabel(activeMethodCode)}); tus predicciones volverán a basarse en tu ciclo natural.',
-                            style: Theme.of(ctx).textTheme.bodySmall,
-                          ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              color: bannerFg,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                isContraceptive
+                                    ? 'Se desactivará tu método actual (${_methodLabel(activeMethodCode)}) y se registrará la configuración que elijas aquí.'
+                                    : 'Se desactivará tu método actual (${_methodLabel(activeMethodCode)}); tus predicciones volverán a basarse en tu ciclo natural.',
+                                style: Theme.of(ctx)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(color: bannerFg),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                 ],
@@ -1344,7 +1364,8 @@ class ProfileScreen extends ConsumerWidget {
     final replaceConfirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        icon: const Icon(
+        // Sin const: el color accede a una propiedad estática (no constante).
+        icon: Icon(
           Icons.sync_problem_rounded,
           color: LuaColors.pregnancyPostpartum.accessibleText,
         ),
@@ -1629,7 +1650,8 @@ class ProfileScreen extends ConsumerWidget {
     final replaceConfirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        icon: const Icon(
+        // Sin const: el color accede a una propiedad estática (no constante).
+        icon: Icon(
           Icons.sync_problem_rounded,
           color: LuaColors.pregnancyPostpartum.accessibleText,
         ),

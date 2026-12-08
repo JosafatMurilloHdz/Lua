@@ -6,7 +6,9 @@ import '../theme/lua_tokens.dart';
 /// `border.subtle`, elevación 0 y padding de 16 px.
 ///
 /// Con `onTap` la tarjeta es interactiva: ripple al 8 %, semántica de botón y
-/// área táctil completa.
+/// área táctil completa. El fondo y el borde los pinta el `Material`
+/// subyacente: si los pintara un `Container` opaco, taparía el ripple del
+/// `InkWell` (deuda de revisión: el ripple nunca era visible).
 class LuaCard extends StatelessWidget {
   const LuaCard({
     super.key,
@@ -37,28 +39,37 @@ class LuaCard extends StatelessWidget {
     final background = backgroundColor ?? theme.colorScheme.surface;
     final border = borderColor ?? LuaTokens.borderSubtleOf(bright);
 
-    final card = Container(
-      margin: margin,
-      decoration: BoxDecoration(
-        color: background,
+    // El Material pinta fondo y borde BAJO el ink del InkWell: el ripple se
+    // ve encima del fondo y recortado por el radio de la tarjeta.
+    final card = Material(
+      color: background,
+      type: MaterialType.canvas,
+      shape: RoundedRectangleBorder(
         borderRadius: LuaRadius.card,
-        border: Border.all(color: border),
+        side: BorderSide(color: border),
       ),
-      child: Padding(
-        padding: padding,
-        child: child,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        // Sin onTap el InkWell no absorbe gestos ni pinta hover/ripple.
+        onTap: onTap,
+        child: Padding(
+          padding: padding,
+          child: child,
+        ),
       ),
     );
 
     if (onTap == null) {
-      return card;
+      return Container(
+        margin: margin,
+        child: card,
+      );
     }
 
-    return Semantics(
-      button: true,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: LuaRadius.card,
+    return Container(
+      margin: margin,
+      child: Semantics(
+        button: true,
         child: card,
       ),
     );

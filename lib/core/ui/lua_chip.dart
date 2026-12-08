@@ -21,7 +21,7 @@ class LuaChip extends StatelessWidget {
     required this.onToggle,
     this.icon,
     this.selectedColor,
-    this.onSelectedColor = Colors.white,
+    this.onSelectedColor,
     this.tooltip,
   });
 
@@ -38,8 +38,9 @@ class LuaChip extends StatelessWidget {
   /// `null` usa el color primario del tema.
   final Color? selectedColor;
 
-  /// Texto/icono sobre el estado seleccionado (blanco solo con contraste >= 4.5).
-  final Color onSelectedColor;
+  /// Texto/icono sobre el estado seleccionado. `null` usa `onPrimary` del
+  /// tema (contraste garantizado sobre el primario en claro y oscuro).
+  final Color? onSelectedColor;
 
   /// Descripción accesible cuando la acción no es evidente (PLAN.md §3.8).
   final String? tooltip;
@@ -50,6 +51,10 @@ class LuaChip extends StatelessWidget {
     final bright = theme.brightness;
     final effectiveSelectedColor =
         selectedColor ?? theme.colorScheme.primary;
+    // Bug de contraste reportado: blanco fijo sobre un primario claro de modo
+    // oscuro (~2.4:1); se resuelve contra el tema salvo indicación explícita.
+    final effectiveOnSelectedColor =
+        onSelectedColor ?? theme.colorScheme.onPrimary;
     final unselectedForeground = LuaTokens.inkPrimaryOf(bright);
 
     Widget chip = FilterChip(

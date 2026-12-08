@@ -223,8 +223,12 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
       return;
     }
 
-    final reducedMotion =
-        ref.read(userProfileProvider).valueOrNull?.animacionesReducidas ?? false;
+    // Movimiento reducido combinado (deuda de revisión): preferencia de la
+    // usuaria O petición del sistema — antes solo se miraba el perfil.
+    final reducedMotion = LuaMotion.reducedMotionOf(
+      context,
+      ref.read(userProfileProvider).valueOrNull?.animacionesReducidas ?? false,
+    );
     if (!reducedMotion) {
       _waveController.forward(from: 0.0);
     }
@@ -348,7 +352,10 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
     final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final reducedMotion = profile?.animacionesReducidas ?? false;
+    // Movimiento reducido combinado (deuda de revisión): preferencia de la
+    // usuaria O petición del sistema, evaluado en cada build por si cambia.
+    final reducedMotion =
+        LuaMotion.reducedMotionOf(context, profile?.animacionesReducidas ?? false);
     _syncTodayPulseAnimation(!reducedMotion);
 
     // Solicitudes externas del registro rápido (deep link de widgets): cada
@@ -410,7 +417,17 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
         ? 'Hola, ${profile!.nombreApodo.trim()}'
         : 'Hoy en Lúa';
     final baseDayIndex = analysis.todayStatus.cycleDayNumber ?? 1;
-    const ringDimension = 276.0;
+    // Modos cuyo CTA nunca es "Agregar mi último periodo" (su flujo no se
+    // calibra con periodos; el onboarding ya los omite).
+    final pregnancyLikeMode = goalMode == UserGoalMode.embarazo ||
+        goalMode == UserGoalMode.posparto;
+    // Anillo adaptativo (PLAN.md §3.10): 248 compacto, 276 estándar, 300 grande.
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final ringDimension = LuaBreakpoints.isCompact(screenWidth)
+        ? LuaBreakpoints.compactRing
+        : (LuaBreakpoints.isLarge(screenWidth)
+            ? LuaBreakpoints.largeRing
+            : LuaBreakpoints.standardRing);
     // Alerta contextual prioritaria (máximo una, UI-022): se decide antes de
     // construir la lista para mantener la vista principal ligera.
     final contextualAlert = _buildContextualAlert(analysis);
@@ -453,13 +470,13 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
               child: GestureDetector(
                 onTapDown: (d) => _handleRingPointer(
                   d.localPosition,
-                  const Size(ringDimension, ringDimension),
+                  Size(ringDimension, ringDimension),
                   analysis.estimatedCycleLength,
                   baseDayIndex,
                 ),
                 onPanUpdate: (d) => _handleRingPointer(
                   d.localPosition,
-                  const Size(ringDimension, ringDimension),
+                  Size(ringDimension, ringDimension),
                   analysis.estimatedCycleLength,
                   baseDayIndex,
                 ),
@@ -499,26 +516,35 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                     },
                     child: Padding(
                       padding: const EdgeInsets.all(42),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            LocalDateUtil.formatDayMonthEs(inspectedStatus.dateIso),
-                            style: theme.textTheme.labelLarge,
-                          ),
-                          if (inspectedStatus.cycleDayNumber != null) ...[
-                            const SizedBox(height: 2),
+                      // El contenido central escala hacia abajo con texto del
+                      // sistema grande (Fase 4: reflow sin overflow).
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
                             Text(
-                              'Día ${inspectedStatus.cycleDayNumber} del ciclo',
-                              style: theme.textTheme.labelSmall,
+                              LocalDateUtil.formatDayMonthEs(inspectedStatus.dateIso),
+                              style: theme.textTheme.labelLarge,
                             ),
-                          ],
-                          const SizedBox(height: 6),
-                          Text(
-                            inspectedStatus.primaryTitle,
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.headlineSmall,
-                          ),
+                            // La línea del día solo aparece si el título no la
+                            // incluye ya (los días tranquilos traen
+                            // "Día X del ciclo · Sin pendientes hoy").
+                            if (inspectedStatus.cycleDayNumber != null &&
+                                !inspectedStatus.primaryTitle.contains(
+                                    'Día ${inspectedStatus.cycleDayNumber} del ciclo')) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                'Día ${inspectedStatus.cycleDayNumber} del ciclo',
+                                style: theme.textTheme.labelSmall,
+                              ),
+                            ],
+                            const SizedBox(height: 6),
+                            Text(
+                              inspectedStatus.primaryTitle,
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.headlineSmall,
+                            ),
                           const SizedBox(height: 6),
                           if (inspectedStatus.probabilityLabel !=
                               PregnancyProbabilityLabel.oculta)
@@ -556,6 +582,7 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
                             ),
                           ],
                         ],
+                      ),
                       ),
                     ),
                   ),
@@ -596,8 +623,8 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
 
           // CTA principal: siempre en el primer viewport (UI-022). Sin datos
           // de ciclo, invita a agregar el último periodo con fecha real
-          // (PLAN.md §5.1) en lugar de ofrecer registro sin contexto.
-          if (periods.isEmpty)
+          // (PLAN.md §5.1) — pero nunca en embarazo/posparto.
+          if (periods.isEmpty && !pregnancyLikeMode)
             LuaButton.primary(
               label: 'Agregar mi último periodo',
               icon: Icons.event_rounded,

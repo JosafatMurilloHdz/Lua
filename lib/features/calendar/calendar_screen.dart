@@ -129,17 +129,24 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
 
     // Periodo confirmado que cubre la fecha seleccionada (UI-044): se ofrece
     // "Editar fechas de periodo" en lugar de volver a ofrecer un inicio.
+    // Solo en fechas no futuras y con estado confirmado: un periodo abierto
+    // no "cubre" fechas futuras (bug reportado).
     final periodRows = ref.watch(confirmedPeriodsProvider).valueOrNull ?? const [];
-    final covering =
-        periodRows.where((p) => LocalDateUtil.compare(_selectedDateIso, p.fechaInicio) >= 0 &&
+    final covering = periodRows
+        .where((p) =>
+            !isFutureSelected &&
+            selectedStatus.kind == CycleDayKind.confirmedPeriod &&
+            LocalDateUtil.compare(_selectedDateIso, p.fechaInicio) >= 0 &&
             (p.fechaFin == null ||
-                LocalDateUtil.compare(_selectedDateIso, p.fechaFin!) <= 0)).toList();
+                LocalDateUtil.compare(_selectedDateIso, p.fechaFin!) <= 0))
+        .toList();
     final coveredPeriod = covering.isNotEmpty ? covering.last : null;
 
     // Detalle en modal en compacto o texto grande (UI-046): la rejilla nunca
     // queda tapada por el detalle fijo.
-    final useModalDetail = LuaBreakpoints.isCompact(MediaQuery.sizeOf(context).width) ||
-        MediaQuery.textScaleOf(context) >= 1.5;
+    final useModalDetail =
+        LuaBreakpoints.isCompact(MediaQuery.sizeOf(context).width) ||
+            MediaQuery.textScalerOf(context).scale(1.0) >= 1.5;
 
     return Scaffold(
       appBar: AppBar(
@@ -160,6 +167,10 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                 _annualView = false;
                 _selectedDateIso = today;
                 _selectedYear = DateTime.now().year;
+                // Si la usuaria navegó a otro año, el rango visible quedó
+                // recentrado lejos del mes actual: se recalcula siempre para
+                // que "Hoy" vuelva de verdad (bug reportado).
+                _months = _buildMonthsRange(DateTime.now());
               });
               WidgetsBinding.instance.addPostFrameCallback(
                 (_) => _scrollToMonthOf(today, animated: true),
@@ -360,7 +371,16 @@ Future<void> _editPeriodDates(
                   helpText: 'Fecha de inicio',
                 );
                 if (picked != null) {
-                  setDialog(() => newStartIso = LocalDateUtil.toIso(picked));
+                  setDialog(() {
+                    newStartIso = LocalDateUtil.toIso(picked);
+                    // Si el nuevo inicio queda después del fin actual, el fin
+                    // se reabre: evita abrir el picker de fin con
+                    // initialDate < firstDate (AssertionError reportado).
+                    if (newEndIso != null &&
+                        LocalDateUtil.compare(newEndIso!, newStartIso) < 0) {
+                      newEndIso = null;
+                    }
+                  });
                 }
               },
               icon: const Icon(Icons.event_rounded),
@@ -457,8 +477,12 @@ class _DayDetailSheet extends ConsumerWidget {
     final canConfirmPeriod = !isFutureSelected &&
         input.goalMode != UserGoalMode.embarazo &&
         input.goalMode != UserGoalMode.posparto;
+    // Solo fechas no futuras con estado confirmado (mismo criterio que la
+    // pantalla principal).
     final covering = periodRows
         .where((p) =>
+            !isFutureSelected &&
+            status.kind == CycleDayKind.confirmedPeriod &&
             LocalDateUtil.compare(dateIso, p.fechaInicio) >= 0 &&
             (p.fechaFin == null ||
                 LocalDateUtil.compare(dateIso, p.fechaFin!) <= 0))

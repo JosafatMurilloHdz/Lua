@@ -232,6 +232,13 @@ class LuaMotion {
   /// Duración efectiva respetando movimiento reducido (0 ms).
   static Duration effective(Duration duration, bool reduceMotion) =>
       reduceMotion ? Duration.zero : duration;
+
+  /// Movimiento reducido combinando la preferencia de la usuaria con la del
+  /// sistema: si cualquiera de las dos lo pide, las animaciones decorativas se
+  /// suprimen (PLAN.md §3.9). Un solo helper para no dispersar el criterio
+  /// (deuda de revisión: cada pantalla lo resolvía por su cuenta).
+  static bool reducedMotionOf(BuildContext context, bool userPreference) =>
+      userPreference || MediaQuery.disableAnimationsOf(context);
 }
 
 /// Elevación y sombras (PLAN.md §3.7). Nivel 0 = sin sombra.

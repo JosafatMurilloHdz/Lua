@@ -96,12 +96,29 @@ class LuaButton extends StatelessWidget {
     final critical = LuaTokens.semanticCriticalOf(bright);
     final effectiveOnPressed = loading ? null : onPressed;
 
+    // Primer plano real de cada variante sobre su propio fondo.
+    final Color loadingColor;
+    switch (variant) {
+      case LuaButtonVariant.primary:
+        loadingColor = theme.colorScheme.onPrimary;
+      case LuaButtonVariant.secondary:
+      case LuaButtonVariant.text:
+        loadingColor = theme.colorScheme.primary;
+      case LuaButtonVariant.tonal:
+        loadingColor = theme.colorScheme.onSecondaryContainer;
+      case LuaButtonVariant.destructive:
+        loadingColor = critical.on;
+    }
+
     Widget content;
     if (loading) {
-      content = const SizedBox(
+      content = SizedBox(
         height: 20,
         width: 20,
-        child: CircularProgressIndicator(strokeWidth: 2),
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: loadingColor,
+        ),
       );
     } else if (icon != null) {
       content = Row(

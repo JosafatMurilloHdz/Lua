@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/lua_theme.dart';
+import '../../../core/theme/lua_tokens.dart';
 import '../../cycle_engine/models/cycle_models.dart';
 
 /// Pintor nativo en Flutter (`CustomPainter`) del anillo segmentado del ciclo.
@@ -117,8 +118,12 @@ class CycleRingPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2;
 
+        // Halo con la paleta de la fase SEGÚN el brillo (bug de contraste
+        // reportado): en oscuro, el accesible claro de la paleta nocturna.
         final todayHaloColor = todayKind != null
-            ? _paletteForKind(todayKind!).accessibleText
+            ? (isDark
+                ? _darkPaletteForKind(todayKind!).accessibleText
+                : _paletteForKind(todayKind!).accessibleText)
             : (isDark ? LuaColors.todayMarkerDark : LuaColors.todayMarker);
         if (pulseActive) {
           final t = todayPulse.clamp(0.0, 1.0);
@@ -229,6 +234,26 @@ class CycleRingPainter extends CustomPainter {
         return LuaColors.pregnancyPostpartum;
       default:
         return LuaColors.calmFollicular;
+    }
+  }
+
+  /// Paleta por fase en modo oscuro (PLAN.md §3.2): tonos claros legibles
+  /// sobre los fondos nocturnos.
+  PhasePalette _darkPaletteForKind(CycleDayKind kind) {
+    switch (kind) {
+      case CycleDayKind.confirmedPeriod:
+      case CycleDayKind.estimatedPeriod:
+        return LuaDarkPalettes.menstrual;
+      case CycleDayKind.fertileWindow:
+        return LuaDarkPalettes.fertile;
+      case CycleDayKind.estimatedOvulation:
+        return LuaDarkPalettes.ovulation;
+      case CycleDayKind.pregnancy:
+      case CycleDayKind.postpartum:
+      case CycleDayKind.delay:
+        return LuaDarkPalettes.pregnancyPostpartum;
+      default:
+        return LuaDarkPalettes.calmFollicular;
     }
   }
 
