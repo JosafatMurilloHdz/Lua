@@ -11,6 +11,7 @@ import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
 import '../../shared/widgets/incognito_text_field.dart';
 import '../cycle_engine/models/cycle_models.dart';
+import '../health_alerts/gynecological_pdf_service.dart';
 
 /// Panel rápido deslizable (+) de registro diario en 10 segundos.
 /// Presenta bloques visuales con iconos a color, buscador de síntomas, rebote suave y
@@ -24,7 +25,11 @@ class DailyLoggerSheet extends ConsumerStatefulWidget {
   ConsumerState<DailyLoggerSheet> createState() => _DailyLoggerSheetState();
 }
 
+/// Fases del guardado del registro rápido (máquina de estados de confianza).
+enum _SavePhase { ocioso, guardando, guardado, error }
+
 class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
+  late final AppDatabase _db;
   late String _dateIso;
   String _searchQuery = '';
   int _bleedingIntensity = 0;
@@ -42,6 +47,12 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   final _tempCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   String? _savedBadgeText;
+
+  /// Estado de la máquina de guardado y de la carga inicial del registro.
+  _SavePhase _savePhase = _SavePhase.oscioso;
+  bool _loadingExisting = true;
+  Timer? _badgeResetTimer;
+  int _undoToken = 0;
 
   static const _moodOptions = <(String code, String label, IconData icon)>[
     ('tranquila', 'Tranquila', Icons.spa_rounded),
@@ -76,27 +87,87 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     ('ardor_orinar', 'Ardor al orinar', Icons.local_hospital_rounded),
   ];
 
+  /// Explicación prudente por anomalía (sin diagnósticos ni alarmismo) y si
+  /// amerita atención pronta. Se muestra al registrar la señal, no solo el
+  /// "Guardado al instante" (PLAN_MAESTRO_LUA §5: señalar, no diagnosticar).
+  static const _anomalyGuidance = <String, (bool priority, String text)>{
+    'sangrado_cada_hora': (
+      true,
+      'Saturar una toalla o tampón cada hora durante varias horas seguidas es '
+          'una señal de atención médica pronta, especialmente si aparece con '
+          'mareo, debilidad o palidez.',
+    ),
+    'coagulos_grandes': (
+      false,
+      'Coágulos grandes (del tamaño de una moneda o más) de forma repetida '
+          'pueden reflejar un flujo más abundante de lo habitual; vale la pena '
+          'comentarlo en tu próxima consulta.',
+    ),
+    'dolor_unilateral': (
+      true,
+      'El dolor agudo y súbito en un solo lado del bajo vientre amerita '
+          'valoración médica pronta para descartar urgencias como torsión '
+          'ovárica.',
+    ),
+    'dolor_fuera_regla': (
+      false,
+      'El dolor pélvico fuera del periodo, sobre todo si se repite, merece '
+          'valoración ginecológica; tener la fecha registrada ayuda a detectar '
+          'patrones.',
+    ),
+    'dispareunia': (
+      false,
+      'El dolor profundo durante las relaciones no debe normalizarse; '
+          'comentarlo en consulta ayuda a investigar causas tratables.',
+    ),
+    'sangrado_postcoital': (
+      false,
+      'El sangrado después de las relaciones suele relacionarse con causas '
+          'benignas del cérvix, pero amerita valoración para descartar '
+          'infecciones.',
+    ),
+    'fiebre': (
+      true,
+      'La fiebre acompañada de dolor pélvico o flujo alterado puede indicar '
+          'una infección que requiere valoración médica pronta.',
+    ),
+    'ardor_orinar': (
+      false,
+      'El ardor al orinar suele señalar una infección urinaria; se confirma '
+          'con un análisis sencillo y tiene tratamiento directo.',
+    ),
+  };
+
+  static const _unusualFluidGuidance = (
+    false,
+    'El flujo con olor desagradable, picazón o irritación suele señalar una '
+        'infección vaginal; se confirma con una valoración sencilla y tiene '
+        'tratamiento directo. La señal quedó registrada para tu consulta.',
+  );
+
   @override
   void initState() {
     super.initState();
+    // Referencia estable a la base: permite persistir pendientes en dispose
+    // sin depender de `ref` cuando el widget ya se está desmontando.
+    _db = ref.read(appDatabaseProvider);
     _dateIso = widget.initialDateIso ?? LocalDateUtil.todayIso();
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadExistingForDate());
   }
 
   Future<void> _loadExistingForDate() async {
-    final db = ref.read(appDatabaseProvider);
-    final log = await (db.select(db.registrosDiarios)
+    final log = await (_db.select(_db.registrosDiarios)
           ..where((t) => t.fecha.equals(_dateIso)))
         .getSingleOrNull();
-    final fluid = await (db.select(db.fluidosRegistrados)
+    final fluid = await (_db.select(_db.fluidosRegistrados)
           ..where((t) => t.fecha.equals(_dateIso))
           ..limit(1))
         .getSingleOrNull();
-    final intimacy = await (db.select(db.eventosIntimidad)
+    final intimacy = await (_db.select(_db.eventosIntimidad)
           ..where((t) => t.fecha.equals(_dateIso))
           ..limit(1))
         .getSingleOrNull();
-    final syms = await (db.select(db.sintomasYAnomalias)
+    final syms = await (_db.select(_db.sintomasYAnomalias)
           ..where((t) => t.fecha.equals(_dateIso)))
         .get();
 
@@ -126,16 +197,226 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
           _crampIntensity = s.intensidad1A10;
         }
       }
+      // La carga terminó: se desbloquean los controles del registro.
+      _loadingExisting = false;
     });
   }
 
+  /// Confirma un guardado con háptica, badge visible y regreso a `oscioso`.
   void _flashSaved([String msg = 'Guardado al instante']) {
     HapticFeedback.selectionClick();
     if (!mounted) return;
-    setState(() => _savedBadgeText = msg);
+    setState(() {
+      _savePhase = _SavePhase.guardado;
+      _savedBadgeText = msg;
+    });
+    _scheduleBadgeReset();
+  }
+
+  /// Devuelve el badge a `oscioso` tras unos segundos sin actividad.
+  void _scheduleBadgeReset() {
+    _badgeResetTimer?.cancel();
+    _badgeResetTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (!mounted) return;
+      setState(() {
+        _savedBadgeText = null;
+        if (_savePhase == _SavePhase.guardado || _savePhase == _SavePhase.error) {
+          _savePhase = _SavePhase.oscioso;
+        }
+      });
+    });
+  }
+
+  /// Ejecuta una escritura con la máquina de estados: `guardando` durante la
+  /// operación, `guardado` con badge al éxito y `error` si falla (la llamada
+  /// decide cómo revertir el estado optimista con el `false` devuelto).
+  Future<bool> _runSave(
+    Future<void> Function() write, {
+    String successMsg = 'Guardado al instante',
+  }) async {
+    if (mounted) setState(() => _savePhase = _SavePhase.guardando);
+    try {
+      await write();
+      _flashSaved(successMsg);
+      return true;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _savePhase = _SavePhase.error;
+          _savedBadgeText = 'No se pudo guardar · tus datos siguen aquí';
+        });
+        _scheduleBadgeReset();
+      }
+      return false;
+    }
+  }
+
+  /// Ofrece deshacer una eliminación o reemplazo (síntoma, intimidad o flujo).
+  void _offerUndo({required String message, required VoidCallback onUndo}) {
+    if (!mounted) return;
+    _undoToken++;
+    final token = _undoToken;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'Deshacer',
+            onPressed: () {
+              // Solo deshace la última acción ofrecida.
+              if (token == _undoToken) onUndo();
+            },
+          ),
+        ),
+      );
+  }
+
+  String _labelForSymptomCode(String code) {
+    for (final o in [..._moodOptions, ..._physicalOptions, ..._anomalyOptions]) {
+      if (o.$1 == code) return o.$2;
+    }
+    return code;
+  }
+
+  /// Retroalimentación inmediata al registrar una anomalía o flujo inusual:
+  /// nivel de atención, explicación sin diagnóstico y acciones ("Entendido" /
+  /// "Preparar informe"), en lugar de limitarse a "Guardado al instante".
+  Future<void> _showImmediateHealthFeedback({
+    required (bool, String) guidance,
+    String? title,
+  }) async {
+    if (!mounted) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          guidance.$1
+              ? Icons.local_hospital_rounded
+              : Icons.medical_information_rounded,
+          color: guidance.$1
+              ? LuaColors.menstrual.accessibleText
+              : LuaColors.pregnancyPostpartum.accessibleText,
+        ),
+        title: Text(
+          title ?? (guidance.$1 ? 'Señal de atención pronta' : 'Señal registrada'),
+        ),
+        content: Text(guidance.$2),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'report'),
+            child: const Text('Preparar informe'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'ok'),
+            child: const Text('Entendido'),
+          ),
+        ],
+      ),
+    );
+    if (action != 'report' || !mounted) return;
+    try {
+      await GynecologicalPdfService(
+        biometricLockService: ref.read(biometricLockServiceProvider),
+      ).exportAndShareFromDatabase(
+        db: _db,
+        analysis: ref.read(cycleAnalysisProvider),
+        monthsRange: 6,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo generar o compartir el informe PDF. Intenta de nuevo.'),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Información de anticoncepción de emergencia dentro del propio sheet cuando
+  /// se registra intimidad sin protección en ventana fértil u olvido de método
+  /// (UI-013). Solo si sigue siendo temporalmente relevante (≤ 5 días) y no
+  /// busca embarazo/embarazo/posparto/DIU de cobre. Mismo tono prudente que
+  /// `_evaluateEmergencyContraception` del motor, evaluado sin depender del
+  /// stream de intimidad para evitar carreras justo después del insert.
+  Future<void> _maybeShowEmergencyContraceptionInfo(String? protection) async {
+    if (!mounted) return;
+    final analysis = ref.read(cycleAnalysisProvider);
+    final todayIso = analysis.todayStatus.dateIso;
+    // Nada de información tardía ni para fechas futuras.
+    if (LocalDateUtil.compare(_dateIso, todayIso) > 0) return;
+    if (LocalDateUtil.daysBetween(_dateIso, todayIso).abs() > 5) return;
+
+    final goalMode = UserGoalMode.fromDb(
+      ref.read(userProfileProvider).valueOrNull?.modoObjetivo ?? 'ciclo',
+    );
+    if (goalMode == UserGoalMode.fertilidad ||
+        goalMode == UserGoalMode.embarazo ||
+        goalMode == UserGoalMode.posparto ||
+        goalMode == UserGoalMode.diuCobre) {
+      return;
+    }
+
+    if (_missedContraceptive) {
+      await _showImmediateHealthFeedback(
+        title: 'Anticoncepción de emergencia',
+        guidance: (
+          false,
+          'Registraste un olvido de tu método anticonceptivo. Si te preocupa un '
+              'embarazo no planeado, consulta en farmacia o con tu médico sobre '
+              'las ventanas habituales de anticoncepción de emergencia '
+              '(habitualmente hasta 72 h o 120 h según el método).',
+        ),
+      );
+      return;
+    }
+
+    final unprotected =
+        protection == 'sin_proteccion' || protection == 'coito_interrumpido';
+    if (!unprotected || goalMode.isHormonalSuppressed) return;
+
+    String? reason;
+    if (analysis.postHormonalCalibrationActive) {
+      reason =
+          'Registraste intimidad sin barrera durante tu calibración post-hormonal, '
+          'cuando la ovulación puede ocurrir en cualquier momento. Si no buscas '
+          'embarazo, consulta con un profesional de la salud o en farmacia sobre '
+          'opciones de anticoncepción de emergencia.';
+    } else {
+      for (final w in analysis.projectedCycles) {
+        if (w.fertileStartIso != null &&
+            w.fertileEndIso != null &&
+            LocalDateUtil.isBetweenInclusive(
+              _dateIso,
+              w.fertileStartIso!,
+              w.fertileEndIso!,
+            )) {
+          reason =
+              'Registraste intimidad sin barrera dentro de tu ventana fértil '
+              'estimada. Si no buscas embarazo, puedes consultar con un '
+              'profesional de la salud o en farmacia sobre opciones de '
+              'anticoncepción de emergencia dentro de los primeros días.';
+          break;
+        }
+      }
+    }
+    if (reason != null) {
+      await _showImmediateHealthFeedback(
+        title: 'Anticoncepción de emergencia',
+        guidance: (false, reason),
+      );
+    }
   }
 
   Future<void> _saveBleeding(int intensity) async {
+    // Estado previo capturado para revertir si la usuaria cancela el diálogo
+    // de manchado o si la escritura falla (UI-003).
+    final prevIntensity = _bleedingIntensity;
+    final prevSpotting = _isSpotting;
+    final prevType = _bleedingType;
+
     setState(() {
       _bleedingIntensity = intensity;
       if (intensity == 0) {
@@ -192,6 +473,12 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       } else if (choice == 'day1') {
         startOfficial = true;
       } else {
+        // Diálogo cancelado: la selección visual vuelve a su valor previo.
+        setState(() {
+          _bleedingIntensity = prevIntensity;
+          _isSpotting = prevSpotting;
+          _bleedingType = prevType;
+        });
         return;
       }
     }
@@ -202,39 +489,99 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
       startOfficial = false;
     }
 
-    await ref.read(periodDomainServiceProvider).logDailyBleeding(
-          dateIso: _dateIso,
-          intensity: _bleedingIntensity,
-          isSpotting: _isSpotting,
-          bleedingType: _bleedingType,
-          startPeriodIfFlow: startOfficial,
-        );
-    _flashSaved(startOfficial ? 'Periodo actualizado' : 'Sangrado guardado');
+    final ok = await _runSave(
+      () => ref.read(periodDomainServiceProvider).logDailyBleeding(
+            dateIso: _dateIso,
+            intensity: _bleedingIntensity,
+            isSpotting: _isSpotting,
+            bleedingType: _bleedingType,
+            startPeriodIfFlow: startOfficial,
+          ),
+      successMsg: startOfficial ? 'Periodo actualizado' : 'Sangrado guardado',
+    );
+    if (!ok && mounted) {
+      // Escritura fallida: revierte el cambio optimista para no mostrar un
+      // estado distinto del que realmente quedó en la base.
+      setState(() {
+        _bleedingIntensity = prevIntensity;
+        _isSpotting = prevSpotting;
+        _bleedingType = prevType;
+      });
+    }
   }
 
-  Future<void> _toggleSymptom(String code, String category, {int intensity = 4}) async {
-    final db = ref.read(appDatabaseProvider);
-    if (_selectedSymptoms.contains(code)) {
-      setState(() => _selectedSymptoms.remove(code));
-      await (db.delete(db.sintomasYAnomalias)
+  Future<void> _toggleSymptom(
+    String code,
+    String category, {
+    int intensity = 4,
+    bool showHealthFeedback = true,
+  }) async {
+    final wasSelected = _selectedSymptoms.contains(code);
+
+    if (wasSelected) {
+      // Captura la fila antes de borrarla para deshacer con su intensidad real.
+      final existing = await (_db.select(_db.sintomasYAnomalias)
             ..where((t) => t.fecha.equals(_dateIso) & t.codigoSintoma.equals(code)))
-          .go();
+          .getSingleOrNull();
+      final removedIntensity = existing?.intensidad1A10 ?? intensity;
+      final removedCategory = existing?.categoria ?? category;
+      if (!mounted) return;
+      setState(() => _selectedSymptoms.remove(code));
+      final ok = await _runSave(
+        () async {
+          await (_db.delete(_db.sintomasYAnomalias)
+                ..where((t) => t.fecha.equals(_dateIso) & t.codigoSintoma.equals(code)))
+              .go();
+        },
+        successMsg: 'Síntoma eliminado',
+      );
+      if (!ok) {
+        if (mounted) setState(() => _selectedSymptoms.add(code));
+        return;
+      }
+      _offerUndo(
+        message: 'Se eliminó “${_labelForSymptomCode(code)}”',
+        onUndo: () => _toggleSymptom(
+          code,
+          removedCategory,
+          intensity: removedIntensity,
+          // Deshacer restaura el dato; no repite la retroalimentación de salud.
+          showHealthFeedback: false,
+        ),
+      );
     } else {
       setState(() => _selectedSymptoms.add(code));
-      await db.into(db.sintomasYAnomalias).insert(
-            SintomasYAnomaliasCompanion.insert(
-              fecha: _dateIso,
-              codigoSintoma: code,
-              categoria: category,
-              intensidad1A10: Value(intensity),
-              requiereSeguimiento: Value(category == 'anomalia' || intensity >= 8),
-            ),
-          );
+      final ok = await _runSave(
+        () async {
+          await _db.into(_db.sintomasYAnomalias).insert(
+                SintomasYAnomaliasCompanion.insert(
+                  fecha: _dateIso,
+                  codigoSintoma: code,
+                  categoria: category,
+                  intensidad1A10: Value(intensity),
+                  requiereSeguimiento:
+                      Value(category == 'anomalia' || intensity >= 8),
+                ),
+              );
+        },
+        successMsg: 'Guardado al instante',
+      );
+      if (!ok) {
+        if (mounted) setState(() => _selectedSymptoms.remove(code));
+        return;
+      }
+      // Ninguna anomalía se guarda sin retroalimentación de salud (UI-012).
+      if (showHealthFeedback && category == 'anomalia') {
+        final guidance = _anomalyGuidance[code];
+        if (guidance != null) {
+          await _showImmediateHealthFeedback(guidance: guidance);
+        }
+      }
     }
-    _flashSaved();
   }
 
   Future<void> _saveCrampSlider(int val) async {
+    final prevVal = _crampIntensity;
     setState(() {
       _crampIntensity = val;
       if (val > 0) {
@@ -243,57 +590,135 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
         _selectedSymptoms.remove('colicos');
       }
     });
-    final db = ref.read(appDatabaseProvider);
-    await (db.delete(db.sintomasYAnomalias)
-          ..where((t) => t.fecha.equals(_dateIso) & t.codigoSintoma.equals('colicos')))
-        .go();
-    if (val > 0) {
-      await db.into(db.sintomasYAnomalias).insert(
-            SintomasYAnomaliasCompanion.insert(
-              fecha: _dateIso,
-              codigoSintoma: 'colicos',
-              categoria: 'fisico',
-              intensidad1A10: Value(val),
-              requiereSeguimiento: Value(val >= 8),
-            ),
-          );
+    final ok = await _runSave(
+      () async {
+        await (_db.delete(_db.sintomasYAnomalias)
+              ..where(
+                  (t) => t.fecha.equals(_dateIso) & t.codigoSintoma.equals('colicos')))
+            .go();
+        if (val > 0) {
+          await _db.into(_db.sintomasYAnomalias).insert(
+                SintomasYAnomaliasCompanion.insert(
+                  fecha: _dateIso,
+                  codigoSintoma: 'colicos',
+                  categoria: 'fisico',
+                  intensidad1A10: Value(val),
+                  requiereSeguimiento: Value(val >= 8),
+                ),
+              );
+        }
+      },
+      successMsg: 'Intensidad de cólicos: $val/10',
+    );
+    if (!ok) {
+      if (mounted) {
+        setState(() {
+          _crampIntensity = prevVal;
+          if (prevVal > 0) {
+            _selectedSymptoms.add('colicos');
+          } else {
+            _selectedSymptoms.remove('colicos');
+          }
+        });
+      }
+      return;
     }
-    _flashSaved('Intensidad de cólicos: $val/10');
+    if (prevVal > 0 && val == 0) {
+      // Bajar la escala a 0 elimina el síntoma: se ofrece deshacer.
+      _offerUndo(
+        message: 'Cólicos eliminados',
+        onUndo: () => _saveCrampSlider(prevVal),
+      );
+    }
   }
 
   Future<void> _saveIntimacy(String? protection) async {
-    final db = ref.read(appDatabaseProvider);
+    final prevProtection = _selectedIntimacy;
     setState(() => _selectedIntimacy = protection);
-    await (db.delete(db.eventosIntimidad)..where((t) => t.fecha.equals(_dateIso))).go();
-    if (protection != null) {
-      await db.into(db.eventosIntimidad).insert(
-            EventosIntimidadCompanion.insert(
-              fecha: _dateIso,
-              tipoProteccion: protection,
-              nivelLibido: Value(_libido),
-              huboOrgasmo: Value(_hadOrgasm),
-              dolorOSangrado: Value(_painDuringSex),
-              olvidoAnticonceptivo: Value(_missedContraceptive),
-            ),
-          );
+    final ok = await _runSave(
+      () async {
+        await (_db.delete(_db.eventosIntimidad)
+              ..where((t) => t.fecha.equals(_dateIso)))
+            .go();
+        if (protection != null) {
+          await _db.into(_db.eventosIntimidad).insert(
+                EventosIntimidadCompanion.insert(
+                  fecha: _dateIso,
+                  tipoProteccion: protection,
+                  nivelLibido: Value(_libido),
+                  huboOrgasmo: Value(_hadOrgasm),
+                  dolorOSangrado: Value(_painDuringSex),
+                  olvidoAnticonceptivo: Value(_missedContraceptive),
+                ),
+              );
+        }
+      },
+      successMsg: 'Intimidad guardada',
+    );
+    if (!ok) {
+      if (mounted) setState(() => _selectedIntimacy = prevProtection);
+      return;
     }
-    _flashSaved('Intimidad guardada');
+    if (prevProtection != null && protection != prevProtection) {
+      // Se reemplazó o eliminó una protección existente: se ofrece deshacer.
+      // (Las actualizaciones de banderas con la misma protección no son
+      // destructivas y no muestran deshacer.)
+      _offerUndo(
+        message: protection == null
+            ? 'Registro de intimidad eliminado'
+            : 'Protección actualizada',
+        onUndo: () => _saveIntimacy(prevProtection),
+      );
+    }
+    // Anticoncepción de emergencia dentro del sheet cuando procede (UI-013):
+    // solo al cambiar la protección o activar un olvido, no en cada actualización
+    // de banderas (orgasmo, dolor) con la misma protección.
+    final protectionChanged = protection != prevProtection;
+    if (protectionChanged || _missedContraceptive) {
+      await _maybeShowEmergencyContraceptionInfo(protection);
+    }
   }
 
-  Future<void> _saveFluid(String category) async {
-    final db = ref.read(appDatabaseProvider);
-    setState(() => _selectedFluid = _selectedFluid == category ? null : category);
-    await (db.delete(db.fluidosRegistrados)..where((t) => t.fecha.equals(_dateIso))).go();
-    if (_selectedFluid != null) {
-      await db.into(db.fluidosRegistrados).insert(
-            FluidosRegistradosCompanion.insert(
-              fecha: _dateIso,
-              categoriaFluido: _selectedFluid!,
-              olorInusual: Value(_selectedFluid == 'anomalo'),
-            ),
-          );
+  Future<void> _saveFluid(String category, {bool showHealthFeedback = true}) async {
+    final prevFluid = _selectedFluid;
+    final newFluid = _selectedFluid == category ? null : category;
+    if (newFluid == prevFluid) return;
+    setState(() => _selectedFluid = newFluid);
+    final ok = await _runSave(
+      () async {
+        await (_db.delete(_db.fluidosRegistrados)
+              ..where((t) => t.fecha.equals(_dateIso)))
+            .go();
+        if (newFluid != null) {
+          await _db.into(_db.fluidosRegistrados).insert(
+                FluidosRegistradosCompanion.insert(
+                  fecha: _dateIso,
+                  categoriaFluido: newFluid,
+                  olorInusual: Value(newFluid == 'anomalo'),
+                ),
+              );
+        }
+      },
+      successMsg: 'Flujo cervical guardado',
+    );
+    if (!ok) {
+      if (mounted) setState(() => _selectedFluid = prevFluid);
+      return;
     }
-    _flashSaved('Flujo cervical guardado');
+    if (prevFluid != null) {
+      // Se reemplazó o eliminó un flujo existente: se ofrece deshacer.
+      _offerUndo(
+        message: newFluid == null
+            ? 'Registro de flujo eliminado'
+            : 'Flujo actualizado',
+        // Deshacer restaura el dato; no repite la retroalimentación de salud.
+        onUndo: () => _saveFluid(prevFluid, showHealthFeedback: false),
+      );
+    }
+    // Flujo inusual: retroalimentación inmediata de salud (UI-012).
+    if (showHealthFeedback && newFluid == 'anomalo') {
+      await _showImmediateHealthFeedback(guidance: _unusualFluidGuidance);
+    }
   }
 
   Timer? _bioSaveDebounce;
@@ -308,12 +733,22 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
   }
 
   Future<void> _saveBioAndNotes() async {
-    final db = ref.read(appDatabaseProvider);
+    // Si falla, los campos conservan su contenido (sin reversión): el badge
+    // muestra el error y el debounce reintenta en el siguiente cambio.
+    await _runSave(
+      _persistBioAndNotes,
+      successMsg: 'Notas y señales guardadas',
+    );
+  }
+
+  /// Escritura pura de notas/TB/LH sin tocar el estado visual: se usa también
+  /// desde `dispose` para vaciar el debounce al cerrar la hoja.
+  Future<void> _persistBioAndNotes() async {
     final rawTemp = double.tryParse(_tempCtrl.text.replaceAll(',', '.').trim());
     // Solo persistir temperatura basal dentro de rango fisiológico válido (34.5 °C - 41.0 °C)
     final temp = (rawTemp != null && rawTemp >= 34.5 && rawTemp <= 41.0) ? rawTemp : null;
     final nowUtc = DateTime.now().toUtc().toIso8601String();
-    await db.into(db.registrosDiarios).insertOnConflictUpdate(
+    await _db.into(_db.registrosDiarios).insertOnConflictUpdate(
           RegistrosDiariosCompanion(
             fecha: Value(_dateIso),
             intensidadSangrado: Value(_bleedingIntensity),
@@ -325,12 +760,19 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
             actualizadoEn: Value(nowUtc),
           ),
         );
-    _flashSaved('Notas y señales guardadas');
   }
 
   @override
   void dispose() {
+    // Vacía el debounce al cerrar: si la usuaria escribe y cierra de inmediato
+    // (botón o arrastre), las notas y señales se persisten igualmente (UI-002).
+    final hadPendingSave = _bioSaveDebounce?.isActive ?? false;
     _bioSaveDebounce?.cancel();
+    _badgeResetTimer?.cancel();
+    if (hadPendingSave) {
+      // La escritura usa la referencia estable `_db` y no depende del widget.
+      unawaited(_persistBioAndNotes());
+    }
     _tempCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
@@ -342,6 +784,11 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
     final goalMode = UserGoalMode.fromDb(profile?.modoObjetivo ?? 'ciclo');
     final theme = Theme.of(context);
     final q = _searchQuery.toLowerCase().trim();
+    final saveStatusText = switch (_savePhase) {
+      _SavePhase.guardando => 'Guardando…',
+      _SavePhase.error => 'No se pudo guardar · tus datos siguen aquí',
+      _ => _savedBadgeText ?? (_loadingExisting ? 'Cargando tu registro…' : ''),
+    };
 
     return DraggableScrollableSheet(
       initialChildSize: 0.86,
@@ -377,12 +824,20 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                             'Registro rápido · ${LocalDateUtil.formatShortEs(_dateIso)}',
                             style: theme.textTheme.titleLarge,
                           ),
-                          if (_savedBadgeText != null)
-                            Text(
-                              _savedBadgeText!,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: LuaColors.fertile.accessibleText,
-                                fontWeight: FontWeight.w700,
+                          // Estado del guardado anunciado también a lectores
+                          // de pantalla (liveRegion): carga, guardando,
+                          // guardado y error son visibles y audibles.
+                          if (saveStatusText.isNotEmpty)
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                saveStatusText,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: _savePhase == _SavePhase.error
+                                      ? LuaColors.menstrual.accessibleText
+                                      : LuaColors.fertile.accessibleText,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                         ],
@@ -407,10 +862,15 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                 ),
               ),
               Expanded(
-                child: ListView(
-                  controller: scrollController,
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-                  children: [
+                // Bloquea interacciones hasta cargar el registro existente de la
+                // fecha (UI-001): evita que un toque temprano pise datos aún
+                // no leídos de la base con un estado visual incompleto.
+                child: AbsorbPointer(
+                  absorbing: _loadingExisting,
+                  child: ListView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                    children: [
                     if (q.isEmpty || 'sangrado periodo flujo manchado'.contains(q)) ...[
                       Text('Flujo menstrual y manchado', style: theme.textTheme.titleMedium),
                       const SizedBox(height: 8),
@@ -710,7 +1170,8 @@ class _DailyLoggerSheetState extends ConsumerState<DailyLoggerSheet> {
                       onChanged: (_) => _scheduleBioAndNotesSave(),
                     ),
                     SizedBox(height: MediaQuery.of(context).viewInsets.bottom + 16),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],
