@@ -1,12 +1,18 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lua_ciclo/core/security/biometric_lock_service.dart';
 import 'package:lua_ciclo/core/security/envelope_backup_crypto.dart';
 import 'package:lua_ciclo/core/security/local_key_manager.dart';
+import 'package:lua_ciclo/features/cloud_sync/drive_backup_exception.dart';
 import 'package:lua_ciclo/features/github_updater/github_updater_service.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -503,4 +509,326 @@ void main() {
       );
     });
   });
+
+  group('Actualizaciones in-app — manifiesto y descarga desde GitHub Releases', () {
+    const repoPath = 'JosafatMurilloHdz/Lua';
+    final manifest = <String, dynamic>{
+      'version': '1.1.0',
+      'versionCode': 7,
+      'apkUrl': 'https://github.com/$repoPath/releases/download/v1.1.0/lua-ciclo-1.1.0.apk',
+      'sizeMb': 41.99,
+      'sha256': 'a' * 64,
+      'publishedAt': '2026-12-08T17:34:32Z',
+      'changelog': 'Mejoras',
+    };
+
+    String releaseJson({bool withManifest = true}) => jsonEncode({
+          'assets': [
+            {
+              'name': 'lua-ciclo-1.1.0.apk',
+              'browser_download_url':
+                  'https://github.com/$repoPath/releases/download/v1.1.0/lua-ciclo-1.1.0.apk',
+            },
+            if (withManifest)
+              {
+                'name': 'version.json',
+                'browser_download_url':
+                    'https://github.com/$repoPath/releases/download/v1.1.0/version.json',
+              },
+          ],
+        });
+
+    GithubUpdaterService updaterWith(
+      ResponseBody Function(RequestOptions options) handler, {
+      List<Uri>? log,
+    }) {
+      final dio = Dio()
+        ..httpClientAdapter = _FakeAdapter((options) {
+          log?.add(options.uri);
+          return handler(options);
+        });
+      return GithubUpdaterService(dio: dio);
+    }
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      PackageInfo.setMockInitialValues(
+        appName: 'Lúa',
+        packageName: 'app.luaciclo.android',
+        version: '1.0.1',
+        buildNumber: '6',
+        buildSignature: '',
+      );
+    });
+
+    test('Lee version.json servido como octet-stream y detecta la versión nueva (error de 1.0.1)', () async {
+      final updater = updaterWith((o) {
+        if (o.uri.host == 'api.github.com') {
+          return _body(releaseJson(), 200, contentType: 'application/json');
+        }
+        return _body(jsonEncode(manifest), 200);
+      });
+
+      final release = await updater.checkForUpdate(force: true);
+      expect(release?.version, '1.1.0');
+      expect(release?.versionCode, 7);
+    });
+
+    test('Si la API de GitHub limita las consultas usa el manifiesto directo de github.com', () async {
+      final requested = <Uri>[];
+      final updater = updaterWith((o) {
+        if (o.uri.host == 'api.github.com') {
+          return _body('{"message":"API rate limit exceeded"}', 403,
+              contentType: 'application/json');
+        }
+        return _body(jsonEncode(manifest), 200);
+      }, log: requested);
+
+      final release = await updater.checkForUpdate(force: true);
+      expect(release?.version, '1.1.0');
+      expect(
+        requested.last.toString(),
+        'https://github.com/$repoPath/releases/latest/download/version.json',
+      );
+    });
+
+    test('No ofrece actualización cuando ya tienes la última versión', () async {
+      PackageInfo.setMockInitialValues(
+        appName: 'Lúa',
+        packageName: 'app.luaciclo.android',
+        version: '1.1.0',
+        buildNumber: '7',
+        buildSignature: '',
+      );
+      final updater = updaterWith((o) => o.uri.host == 'api.github.com'
+          ? _body(releaseJson(), 200, contentType: 'application/json')
+          : _body(jsonEncode(manifest), 200));
+
+      expect(await updater.checkForUpdate(force: true), isNull);
+    });
+
+    test('Los fallos se explican con un mensaje claro y no se registran como comprobación hecha', () async {
+      Future<String> messageFor(ResponseBody Function(RequestOptions) handler) async {
+        try {
+          await updaterWith(handler).checkForUpdate(force: true);
+        } on UpdateException catch (e) {
+          return e.message;
+        }
+        return 'sin error';
+      }
+
+      expect(
+        await messageFor((o) => throw DioException.connectionError(
+              requestOptions: o,
+              reason: 'sin red',
+            )),
+        contains('conexión a internet'),
+      );
+      expect(
+        await messageFor((o) => _body('{}', 404, contentType: 'application/json')),
+        contains('versión publicada'),
+      );
+      expect(
+        await messageFor((o) =>
+            _body(releaseJson(withManifest: false), 200, contentType: 'application/json')),
+        contains('todavía no está lista'),
+      );
+      expect(
+        await messageFor((o) => o.uri.host == 'api.github.com'
+            ? _body(releaseJson(), 200, contentType: 'application/json')
+            : _body(jsonEncode({...manifest, 'sha256': ''}), 200)),
+        contains('todavía no está lista'),
+      );
+      expect(
+        await messageFor((o) => o.uri.host == 'api.github.com'
+            ? _body(releaseJson(), 200, contentType: 'application/json')
+            : _body('esto no es json', 200)),
+        contains('todavía no está lista'),
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt('lua_ota_last_check_ms'), isNull);
+    });
+
+    test('Descarga el APK, valida su SHA-256 y descarta el archivo si no coincide', () async {
+      final tmp = Directory.systemTemp.createTempSync('lua_ota_test');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final apkBytes = Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+      final goodHash = sha256.convert(apkBytes).toString();
+
+      GithubUpdaterService downloader(int status) => GithubUpdaterService(
+            dio: Dio()
+              ..httpClientAdapter = _FakeAdapter(
+                (o) => ResponseBody.fromBytes(apkBytes, status, headers: {
+                  Headers.contentLengthHeader: ['${apkBytes.length}'],
+                }),
+              ),
+            cacheDirectoryProvider: () async => tmp,
+          );
+
+      ReleaseUpdateInfo release(String hash) => ReleaseUpdateInfo(
+            version: '1.1.0',
+            versionCode: 7,
+            apkUrl: manifest['apkUrl'] as String,
+            sizeMb: 0.01,
+            sha256: hash,
+            changelog: '',
+            publishedAt: '',
+          );
+
+      final progress = <double>[];
+      final file = await downloader(200).downloadAndVerifyApk(
+        release: release(goodHash),
+        onProgress: progress.add,
+      );
+      expect(file.existsSync(), isTrue);
+      expect(progress.last, 1.0);
+
+      await expectLater(
+        downloader(200).downloadAndVerifyApk(
+          release: release('b' * 64),
+          onProgress: (_) {},
+        ),
+        throwsA(isA<OtaSecurityException>()),
+      );
+      expect(file.existsSync(), isFalse);
+
+      await expectLater(
+        downloader(404).downloadAndVerifyApk(
+          release: release(goodHash),
+          onProgress: (_) {},
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('ya no está disponible'),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('Respaldo en Google Drive — mensajes claros y sin tecnicismos', () {
+    final technicalTerms = RegExp(
+      'appDataFolder|OAuth|SHA-256|AES|Argon|SQLCipher|Keystore|luabackup|Exception',
+      caseSensitive: false,
+    );
+
+    DioException driveError(int status, [Map<String, dynamic>? body]) {
+      final options = RequestOptions(path: 'https://www.googleapis.com/drive/v3/files');
+      return DioException(
+        requestOptions: options,
+        type: DioExceptionType.badResponse,
+        response: Response(requestOptions: options, statusCode: status, data: body),
+      );
+    }
+
+    Map<String, dynamic> reason(String reason) => {
+          'error': {
+            'errors': [
+              {'reason': reason},
+            ],
+          },
+        };
+
+    test('Traduce los errores de inicio de sesión de Google', () {
+      DriveBackupException signIn(String code, String detail) =>
+          DriveBackupException.from(PlatformException(code: code, message: detail));
+
+      final config = signIn(
+        'sign_in_failed',
+        'com.google.android.gms.common.api.ApiException: 10: ',
+      );
+      expect(config.message, contains('Google no reconoce esta versión de Lúa'));
+      expect(config.message, contains('código 10'));
+
+      expect(
+        signIn('sign_in_failed', 'com.google.android.gms.common.api.ApiException: 12500: ')
+            .message,
+        contains('código 12500'),
+      );
+      expect(
+        signIn('network_error', 'com.google.android.gms.common.api.ApiException: 7: ').message,
+        contains('conexión a internet'),
+      );
+      expect(
+        signIn('sign_in_failed', 'com.google.android.gms.common.api.ApiException: 8: ').message,
+        contains('Inténtalo de nuevo'),
+      );
+    });
+
+    test('Traduce los errores de la API de Drive', () {
+      String msg(Object e) => DriveBackupException.from(e).message;
+
+      expect(msg(driveError(401)), contains('sesión de Google caducó'));
+      expect(msg(driveError(403, reason('accessNotConfigured'))), contains('no está habilitado'));
+      expect(msg(driveError(403, reason('storageQuotaExceeded'))), contains('espacio libre'));
+      expect(msg(driveError(403, reason('rateLimitExceeded'))), contains('demasiadas solicitudes'));
+      expect(msg(driveError(503)), contains('no está disponible'));
+      expect(
+        msg(DioException.connectionError(
+          requestOptions: RequestOptions(path: '/'),
+          reason: 'sin red',
+        )),
+        contains('conexión a internet'),
+      );
+    });
+
+    test('Ningún mensaje al usuario menciona detalles técnicos de cifrado o de Google', () {
+      final errors = <Object>[
+        PlatformException(code: 'sign_in_failed', message: 'ApiException: 10: '),
+        PlatformException(code: 'sign_in_failed', message: 'ApiException: 12500: '),
+        driveError(403, reason('accessNotConfigured')),
+        driveError(403),
+        driveError(500),
+        StateError('algo inesperado'),
+      ];
+      for (final error in errors) {
+        expect(DriveBackupException.from(error).message, isNot(contains(technicalTerms)));
+      }
+
+      expect(
+        () => EnvelopeBackupCrypto.decryptWithPassword(
+          encryptedBytes: Uint8List.fromList(utf8.encode('no es un respaldo')),
+          backupPassword: 'contraseña-larga',
+        ),
+        throwsA(
+          isA<BackupDecryptionException>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains(technicalTerms)),
+          ),
+        ),
+      );
+    });
+  });
 }
+
+/// Adaptador HTTP falso para probar el cliente de GitHub sin red.
+class _FakeAdapter implements HttpClientAdapter {
+  _FakeAdapter(this.handler);
+
+  final ResponseBody Function(RequestOptions options) handler;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async =>
+      handler(options);
+
+  @override
+  void close({bool force = false}) {}
+}
+
+/// GitHub sirve los assets de release como `application/octet-stream`.
+ResponseBody _body(
+  String text,
+  int status, {
+  String contentType = 'application/octet-stream',
+}) =>
+    ResponseBody.fromString(text, status, headers: {
+      Headers.contentTypeHeader: [contentType],
+    });

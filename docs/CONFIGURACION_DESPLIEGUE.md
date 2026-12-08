@@ -32,7 +32,8 @@ En el repositorio `JosafatMurilloHdz/Lua`, entra a **Settings > Secrets and vari
 2. `LUA_KEYSTORE_PASSWORD`: contraseña del almacén de llaves.
 3. `LUA_KEY_ALIAS`: alias de la llave (por ejemplo `lua-release`).
 4. `LUA_KEY_PASSWORD`: contraseña de la llave privada.
-5. `GOOGLE_OAUTH_CLIENT_ID` (opcional): identificador OAuth 2.0 (`serverClientId`) si se requiere intercambio con backend; en Android basta con registrar las credenciales OAuth por paquete `app.luaciclo.android` + `SHA-1`.
+
+> Lúa ya no usa `GOOGLE_OAUTH_CLIENT_ID`: en Android, Google identifica la app por el paquete `app.luaciclo.android` y la huella `SHA-1` de la firma (ver sección 4). Si aún tienes ese secreto en GitHub, puedes borrarlo.
 
 ## 3. Publicación automática de una nueva versión (OTA)
 
@@ -47,8 +48,24 @@ El flujo `.github/workflows/release_apk.yml` ejecutará primero las pruebas auto
 
 ## 4. Configuración de Google Cloud para Google Drive (`appDataFolder`)
 
-Si deseas habilitar el respaldo nocturno hacia Google Drive en dispositivos reales:
+Si deseas habilitar el respaldo hacia Google Drive en dispositivos reales:
 
 1. Crea un proyecto en Google Cloud Console y habilita la **Google Drive API**.
-2. Configura la pantalla de consentimiento OAuth en modo **Production** (en modo prueba los permisos caducan cada 7 días) con el alcance mínimo `https://www.googleapis.com/auth/drive.appdata`.
-3. Crea credenciales OAuth para Android con el identificador de paquete `app.luaciclo.android` y la huella `SHA-1` del archivo `lua-release-key.jks`.
+2. Configura la pantalla de consentimiento OAuth en modo **Production** (en modo prueba solo pueden entrar las cuentas agregadas como *Test users* y los permisos caducan cada 7 días) con el alcance mínimo `https://www.googleapis.com/auth/drive.appdata`.
+3. Crea credenciales OAuth de tipo **Android** con el identificador de paquete `app.luaciclo.android` y la huella `SHA-1` de la firma de los APK publicados en GitHub Releases:
+
+   ```text
+   24:63:1C:44:EC:78:A7:F2:01:17:2F:14:8D:8C:64:B3:15:BE:AC:DB
+   ```
+
+   Si cambias de keystore, vuelve a calcular la huella (`keytool -list -v -keystore lua-release-key.jks`) y regístrala también. Los cambios tardan unos minutos en aplicarse.
+
+### Diagnóstico de errores de Drive
+
+La app muestra un mensaje claro y, cuando el problema es de configuración, un código corto:
+
+| Código en el mensaje | Causa habitual |
+| --- | --- |
+| `código 10` | El paquete + `SHA-1` no están registrados en Google Cloud (o el cliente OAuth es de otro proyecto). |
+| `código 12500` | Pantalla de consentimiento incompleta o cuenta que no es *Test user* mientras la app está en modo prueba. |
+| `código 403` (Drive no habilitado) | La **Google Drive API** no está habilitada en el proyecto. |
