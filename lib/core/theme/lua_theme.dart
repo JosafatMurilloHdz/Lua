@@ -70,6 +70,13 @@ class LuaColors {
     label: 'Embarazo y Posparto',
   );
 
+  // Marcador del día actual en el anillo ("Hoy"): color característico propio,
+  // independiente de la fase, con contraste suficiente sobre todas las paletas.
+  static const Color todayMarker = Color(0xFF2A2438); // modo claro
+  static const Color todayMarkerDark = Color(0xFFF3EEF9); // modo oscuro
+  static const Color todayMarkerRing = Colors.white; // aro interior en claro
+  static const Color todayMarkerRingDark = Color(0xFF1B1822); // aro interior en oscuro
+
   // Modo oscuro nocturno
   static const Color darkBackground = Color(0xFF1B1822);
   static const Color darkSurface = Color(0xFF262230);
