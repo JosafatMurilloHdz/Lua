@@ -41,6 +41,8 @@ google-services.json
 # Private local-only files
 PLAN_MAESTRO_LUA.md
 AGENTS.md
+CLAUDE.md
+.ai/
 *-Rainbow_Dash.*
 
 # IDE / OS
