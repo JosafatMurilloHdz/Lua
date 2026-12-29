@@ -88,9 +88,10 @@ class GoogleDriveBackupService {
 
   /// En Android la app se identifica ante Google por paquete + huella SHA-1 de la firma;
   /// no se envía ningún `serverClientId` porque no se usa token de identidad en un servidor.
-  GoogleSignIn _createGoogleSignIn() {
-    return GoogleSignIn(scopes: const [driveAppDataScope]);
-  }
+  final GoogleSignIn _googleSignIn = GoogleSignIn(
+    scopes: const [driveAppDataScope],
+  );
+  String? _cachedAccessToken;
 
   /// Inicializa la tarea periódica diaria en segundo plano (Wi-Fi por defecto).
   /// Usa `ExistingPeriodicWorkPolicy.keep` para no reiniciar el ciclo de 24 h al abrir la app.
@@ -124,8 +125,7 @@ class GoogleDriveBackupService {
   Future<bool> connectGoogleAccount() async {
     biometricLockService?.markInternalOsIntentInProgress();
     try {
-      final googleSignIn = _createGoogleSignIn();
-      final account = await googleSignIn.signIn();
+      final account = await _googleSignIn.signIn();
       if (account == null) return false;
 
       final auth = await account.authentication;
@@ -136,6 +136,7 @@ class GoogleDriveBackupService {
           'Inténtalo de nuevo y acepta el permiso cuando se te pida.',
         );
       }
+      _cachedAccessToken = token;
 
       final opaqueId = sha256.convert(utf8.encode(account.id)).toString().substring(0, 16);
       await _upsertCloudState(opaqueAccountId: opaqueId);
@@ -151,9 +152,9 @@ class GoogleDriveBackupService {
 
   Future<void> disconnectGoogleAccount() async {
     try {
-      final googleSignIn = _createGoogleSignIn();
-      await googleSignIn.signOut();
+      await _googleSignIn.signOut();
     } catch (_) {}
+    _cachedAccessToken = null;
     await keyManager.clearCloudAndBackupKeys();
     await (db.delete(db.estadoRespaldoNube)
           ..where((t) => t.proveedor.equals('google_drive')))
@@ -362,12 +363,17 @@ class GoogleDriveBackupService {
   }
 
   Future<String?> _acquireSilentAccessToken() async {
+    final cached = _cachedAccessToken;
+    if (cached != null && cached.isNotEmpty) return cached;
     try {
-      final googleSignIn = _createGoogleSignIn();
-      final account = await googleSignIn.signInSilently(suppressErrors: true);
+      final account = await _googleSignIn.signInSilently(suppressErrors: true);
       if (account == null) return null;
       final auth = await account.authentication;
-      return auth.accessToken;
+      final token = auth.accessToken;
+      if (token != null && token.isNotEmpty) {
+        _cachedAccessToken = token;
+      }
+      return token;
     } catch (_) {
       return null;
     }
