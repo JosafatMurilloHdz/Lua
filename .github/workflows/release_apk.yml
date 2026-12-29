@@ -151,6 +151,13 @@ jobs:
           path: ./symbols
           retention-days: 90
 
+      - name: Guardar mapping R8 como artefacto privado del workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: lua-mapping-${{ steps.metadata.outputs.tag_name }}
+          path: build/app/outputs/mapping/release/mapping.txt
+          retention-days: 90
+
       - name: Publicar GitHub Release con APK y version.json
         uses: softprops/action-gh-release@v2
         with:

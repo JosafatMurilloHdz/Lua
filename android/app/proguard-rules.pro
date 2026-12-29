@@ -1,0 +1,7 @@
+-keep class dev.fluttercommunity.workmanager.BackgroundWorker { *; }
+-keep class net.sqlcipher.** { *; }
+-keep class net.zetetic.** { *; }
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.gms.internal.auth.** { *; }
+-keepattributes Signature
+-keepattributes *Annotation*
