@@ -11,8 +11,9 @@ import '../../core/theme/lua_tokens.dart';
 import '../../core/ui/lua_alert_card.dart';
 
 /// Modo de Alivio Rápido para Cólicos y SPM (PLAN.md §5.11):
-/// - Guía animada de respiración diafragmática 4-7-8 que se pausa en
-///   segundo plano y se reanuda solo con acción explícita (UI-068)
+/// - Guía animada de respiración diafragmática 4-7-8 de 4 ciclos que se pausa
+///   en segundo plano, se reanuda solo con acción explícita (UI-068) y termina
+///   sola al completar la sesión estándar
 /// - Anuncia cambios de fase al lector de pantalla, no cada segundo (UI-069)
 /// - Tres posturas ilustradas de estiramiento pélvico suave
 /// - Consejos prácticos de calor local y nota de seguridad
@@ -30,9 +31,21 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
   /// Pausada al pasar la app a segundo plano (UI-068): se reanuda solo con
   /// acción explícita, nunca sola.
   bool _paused = false;
+  bool _completed = false;
+  int _completedCycles = 0;
   int _phaseIndex = 0; // 0 = Inhala 4s, 1 = Sostén 7s, 2 = Exhala 8s
   int _secondsLeft = 4;
   Timer? _timer;
+
+  static const int _cyclesPerSession = 4;
+  static const int _cycleSeconds = 4 + 7 + 8;
+  static const int _sessionSeconds = _cycleSeconds * _cyclesPerSession;
+
+  static String get _sessionDurationLabel {
+    final minutes = _sessionSeconds ~/ 60;
+    final seconds = _sessionSeconds % 60;
+    return seconds == 0 ? '$minutes min' : '$minutes min $seconds s';
+  }
 
   static const _phases = <(String label, int duration, double scale, Color color)>[
     ('Inhala suave por la nariz', 4, 1.0, Color(0xFF2EC4B6)),
@@ -72,30 +85,56 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       var phaseChanged = false;
+      var sessionCompleted = false;
       setState(() {
         if (_secondsLeft > 1) {
           _secondsLeft--;
-        } else {
-          _phaseIndex = (_phaseIndex + 1) % _phases.length;
-          _secondsLeft = _phases[_phaseIndex].$2;
-          phaseChanged = true;
+          return;
         }
+        if (_phaseIndex == _phases.length - 1) {
+          _completedCycles++;
+          if (_completedCycles >= _cyclesPerSession) {
+            _timer?.cancel();
+            _timer = null;
+            _running = false;
+            _paused = false;
+            _completed = true;
+            _phaseIndex = 0;
+            _secondsLeft = _phases[0].$2;
+            sessionCompleted = true;
+            return;
+          }
+        }
+        _phaseIndex = (_phaseIndex + 1) % _phases.length;
+        _secondsLeft = _phases[_phaseIndex].$2;
+        phaseChanged = true;
       });
       // Señal háptica opcional SOLO al cambiar de fase (UI-069).
-      if (phaseChanged) HapticFeedback.selectionClick();
+      if (sessionCompleted) {
+        HapticFeedback.mediumImpact();
+      } else if (phaseChanged) {
+        HapticFeedback.selectionClick();
+      }
+    });
+  }
+
+  void _stopBreathing() {
+    _timer?.cancel();
+    _timer = null;
+    if (!mounted) return;
+    setState(() {
+      _running = false;
+      _paused = false;
+      _completed = false;
+      _completedCycles = 0;
+      _phaseIndex = 0;
+      _secondsLeft = _phases[0].$2;
     });
   }
 
   void _toggleBreathing() {
     if (_running && !_paused) {
-      _timer?.cancel();
-      _timer = null;
-      setState(() {
-        _running = false;
-        _paused = false;
-        _phaseIndex = 0;
-        _secondsLeft = _phases[0].$2;
-      });
+      _stopBreathing();
       return;
     }
     if (_paused) {
@@ -106,6 +145,9 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
     }
     setState(() {
       _running = true;
+      _paused = false;
+      _completed = false;
+      _completedCycles = 0;
       _phaseIndex = 0;
       _secondsLeft = _phases[0].$2;
     });
@@ -141,7 +183,8 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                       style: theme.textTheme.titleLarge),
                   const SizedBox(height: 6),
                   Text(
-                    'Ayuda a relajar la pared abdominal y reducir la tensión pélvica en pocos minutos.',
+                    'Ayuda a relajar la pared abdominal y reducir la tensión pélvica. '
+                    'Sesión guiada de $_cyclesPerSession ciclos (≈ $_sessionDurationLabel).',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium,
                   ),
@@ -166,7 +209,9 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
-                            _running ? '$_secondsLeft s' : '4-7-8',
+                            _running
+                                ? '$_secondsLeft s'
+                                : (_completed ? 'Listo' : '4-7-8'),
                             style: theme.textTheme.headlineMedium?.copyWith(
                               color: theme.colorScheme.onSurface,
                             ),
@@ -181,15 +226,21 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                   Semantics(
                     liveRegion: true,
                     excludeSemantics: true,
-                    label: _paused
-                        ? 'Guía pausada en ${phase.$1}'
-                        : (_running ? phase.$1 : 'Guía lista para iniciar'),
+                    label: _completed
+                        ? 'Ejercicio de respiración completado'
+                        : _paused
+                            ? 'Guía pausada en ${phase.$1}'
+                            : (_running
+                                ? '${phase.$1}. Ciclo ${_completedCycles + 1} de $_cyclesPerSession'
+                                : 'Guía lista para iniciar'),
                     child: Text(
-                      _paused
-                          ? 'Pausada · toca reanudar cuando quieras'
-                          : (_running
-                              ? phase.$1
-                              : 'Toca iniciar cuando estés cómoda'),
+                      _completed
+                          ? 'Ejercicio completado · $_cyclesPerSession ciclos'
+                          : _paused
+                              ? 'Pausada · toca reanudar cuando quieras'
+                              : (_running
+                                  ? '${phase.$1} · Ciclo ${_completedCycles + 1} de $_cyclesPerSession'
+                                  : 'Toca iniciar cuando estés cómoda'),
                       style: theme.textTheme.titleMedium,
                       textAlign: TextAlign.center,
                     ),
@@ -224,21 +275,14 @@ class _CrampsReliefScreenState extends ConsumerState<CrampsReliefScreen>
                               ? 'Reanudar respiración'
                               : (_running
                                   ? 'Detener guía'
-                                  : 'Iniciar respiración 4-7-8'),
+                                  : (_completed
+                                      ? 'Repetir respiración 4-7-8'
+                                      : 'Iniciar respiración 4-7-8')),
                         ),
                       ),
                       if (_paused)
                         OutlinedButton.icon(
-                          onPressed: () {
-                            _timer?.cancel();
-                            _timer = null;
-                            setState(() {
-                              _running = false;
-                              _paused = false;
-                              _phaseIndex = 0;
-                              _secondsLeft = _phases[0].$2;
-                            });
-                          },
+                          onPressed: _stopBreathing,
                           icon: const Icon(Icons.stop_rounded),
                           label: const Text('Detener'),
                         ),
