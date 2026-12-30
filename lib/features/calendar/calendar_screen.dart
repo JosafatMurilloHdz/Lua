@@ -6,6 +6,7 @@ import '../../core/database/app_database.dart';
 import '../../core/database/database_provider.dart';
 import '../../core/theme/lua_theme.dart';
 import '../../core/theme/lua_tokens.dart';
+import '../../core/ui/lua_confirm_dialog.dart';
 import '../cycle_engine/models/cycle_models.dart';
 
 import '../daily_logger/daily_logger_sheet.dart';
@@ -278,30 +279,33 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                       ),
                     ],
                   )
-                : ListView(
+                : SingleChildScrollView(
                     controller: _monthsScrollController,
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    // Construcción no perezosa deliberada (10 meses): garantiza
-                    // que el mes actual exista desde el primer layout y pueda
-                    // posicionarse con Scrollable.ensureVisible.
-                    children: [
-                      for (final monthStart in months)
-                        _MonthBlock(
-                          key: _keyForMonth(monthStart),
-                          monthStart: monthStart,
-                          selectedDateIso: _selectedDateIso,
-                          onSelectDate: (iso) {
-                            setState(() => _selectedDateIso = iso);
-                            // Detalle en modal (UI-046): la rejilla queda libre.
-                            if (useModalDetail) _showSelectedDaySheet();
-                          },
-                          evaluateDate: evalFast,
-                          intimacyDates: intimacyDates,
-                          protectedDates: protectedDates,
-                          fertileFluidDates: fertileFluidDates,
-                          anomalyDates: anomalyDates,
-                        ),
-                    ],
+                    // Construcción no perezosa deliberada (10 meses): con un único
+                    // hijo Column todos los meses se montan desde el primer layout
+                    // y el mes actual existe para posicionarlo con
+                    // Scrollable.ensureVisible.
+                    child: Column(
+                      children: [
+                        for (final monthStart in months)
+                          _MonthBlock(
+                            key: _keyForMonth(monthStart),
+                            monthStart: monthStart,
+                            selectedDateIso: _selectedDateIso,
+                            onSelectDate: (iso) {
+                              setState(() => _selectedDateIso = iso);
+                              // Detalle en modal (UI-046): la rejilla queda libre.
+                              if (useModalDetail) _showSelectedDaySheet();
+                            },
+                            evaluateDate: evalFast,
+                            intimacyDates: intimacyDates,
+                            protectedDates: protectedDates,
+                            fertileFluidDates: fertileFluidDates,
+                            anomalyDates: anomalyDates,
+                          ),
+                      ],
+                    ),
                   ),
           ),
           if (!useModalDetail)
@@ -318,6 +322,9 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                 onEditPeriodDates: coveredPeriod == null
                     ? null
                     : () => _editPeriodDates(context, ref, coveredPeriod),
+                onClearDay: !isFutureSelected
+                    ? () => _confirmAndClearDay(context, ref, _selectedDateIso)
+                    : null,
                 onOpenDailyLogger: () {
                   showModalBottomSheet<void>(
                     context: context,
@@ -476,6 +483,37 @@ Future<void> _editPeriodDates(
   }
 }
 
+/// Confirma y elimina todos los registros de un día concreto (sangrado, flujo,
+/// intimidad, síntomas y, si ese día inició un periodo, también ese periodo).
+Future<bool> _confirmAndClearDay(
+  BuildContext context,
+  WidgetRef ref,
+  String dateIso,
+) async {
+  final proceed = await showLuaConfirmDialog(
+    context: context,
+    title: 'Borrar datos del día',
+    message: 'Se eliminarán el sangrado, el flujo, la intimidad, los síntomas y, '
+        'si aplica, el inicio de periodo registrados en '
+        '${LocalDateUtil.formatShortEs(dateIso)}. Esta acción no se puede deshacer.',
+    confirmLabel: 'Borrar',
+    destructive: true,
+    icon: Icons.delete_outline_rounded,
+  );
+  if (!proceed) return false;
+  await ref.read(periodDomainServiceProvider).clearDay(dateIso);
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Datos de ${LocalDateUtil.formatShortEs(dateIso)} eliminados.',
+        ),
+      ),
+    );
+  }
+  return true;
+}
+
 /// Detalle del día como bottom sheet modal (UI-046) para compacto/texto grande:
 /// recalcula el estado de la fecha elegida con el mismo motor de la pantalla.
 class _DayDetailSheet extends ConsumerWidget {
@@ -531,6 +569,12 @@ class _DayDetailSheet extends ConsumerWidget {
       onEditPeriodDates: coveredPeriod == null
           ? null
           : () => _editPeriodDates(context, ref, coveredPeriod),
+      onClearDay: isFutureSelected
+          ? null
+          : () async {
+              final cleared = await _confirmAndClearDay(context, ref, dateIso);
+              if (cleared && context.mounted) Navigator.of(context).pop();
+            },
       onOpenDailyLogger: () {
         showModalBottomSheet<void>(
           context: context,
@@ -1106,6 +1150,7 @@ class _SelectedDayDetailCard extends StatelessWidget {
     this.confirmedPeriodStartIso,
     this.confirmedPeriodEndIso,
     this.onEditPeriodDates,
+    this.onClearDay,
   });
 
   final String dateIso;
@@ -1124,6 +1169,7 @@ class _SelectedDayDetailCard extends StatelessWidget {
   final String? confirmedPeriodStartIso;
   final String? confirmedPeriodEndIso;
   final VoidCallback? onEditPeriodDates;
+  final VoidCallback? onClearDay;
 
   @override
   Widget build(BuildContext context) {
@@ -1228,6 +1274,12 @@ class _SelectedDayDetailCard extends StatelessWidget {
                       onPressed: onConfirmPeriodStart,
                       icon: const Icon(Icons.water_drop_rounded, size: 18),
                       label: const Text('Inicio de periodo'),
+                    ),
+                  if (onClearDay != null)
+                    OutlinedButton.icon(
+                      onPressed: onClearDay,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                      label: const Text('Borrar datos del día'),
                     ),
                 ],
               ),

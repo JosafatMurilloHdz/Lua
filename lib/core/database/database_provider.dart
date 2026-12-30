@@ -475,6 +475,30 @@ class PeriodDomainService {
         .go();
   }
 
+  /// Elimina todos los registros de un día concreto (síntomas, flujo cervical,
+  /// intimidad, sangrado y, si ese día inició un periodo, también ese periodo).
+  /// Pensado para corregir datos cargados en días equivocados; todo en una
+  /// única transacción.
+  Future<void> clearDay(String dateIso) async {
+    await _db.transaction(() async {
+      await (_db.delete(_db.registrosDiarios)
+            ..where((t) => t.fecha.equals(dateIso)))
+          .go();
+      await (_db.delete(_db.fluidosRegistrados)
+            ..where((t) => t.fecha.equals(dateIso)))
+          .go();
+      await (_db.delete(_db.eventosIntimidad)
+            ..where((t) => t.fecha.equals(dateIso)))
+          .go();
+      await (_db.delete(_db.sintomasYAnomalias)
+            ..where((t) => t.fecha.equals(dateIso)))
+          .go();
+      await (_db.delete(_db.periodosConfirmados)
+            ..where((t) => t.fechaInicio.equals(dateIso)))
+          .go();
+    });
+  }
+
   Future<void> _syncDailyBleedingFact({
     required String dateIso,
     required int intensity,
