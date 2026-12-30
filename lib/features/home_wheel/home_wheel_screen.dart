@@ -46,6 +46,8 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
   late final AnimationController _waveController;
   late final AnimationController _todayPulseController;
   bool _checkedOtaOnce = false;
+  ReleaseUpdateInfo? _pendingUpdate;
+  GithubUpdaterService? _pendingUpdater;
   bool _openedInitialLogger = false;
   bool _loggerSheetOpen = false;
   String? _lastWidgetSyncSignature;
@@ -118,26 +120,12 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
       );
       final release = await updater.checkForUpdate(force: false);
       if (release != null && mounted) {
-        // UI-087: la hoja de actualización no se abre automáticamente al
-        // entrar a Hoy; se informa discretamente y la usuaria decide.
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Nueva versión disponible: ${release.version}'),
-            duration: const Duration(seconds: 6),
-            action: SnackBarAction(
-              label: 'Ver',
-              onPressed: () {
-                if (!mounted) return;
-                showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  builder: (_) =>
-                      UpdateSheet(release: release, updaterService: updater),
-                );
-              },
-            ),
-          ),
-        );
+        // UI-087: se informa de forma persistente en Hoy; la usuaria decide
+        // cuándo abrir la hoja de actualización.
+        setState(() {
+          _pendingUpdate = release;
+          _pendingUpdater = updater;
+        });
       }
     } catch (_) {
       // Silencioso sin red
@@ -436,6 +424,10 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
           LuaSpacing.xl, LuaSpacing.xs, LuaSpacing.xl, LuaSpacing.xxmega,
         ),
         children: [
+          if (_pendingUpdate != null) ...[
+            _buildUpdateBanner(),
+            const SizedBox(height: LuaSpacing.md),
+          ],
           Center(
             child: Chip(
               avatar: const Icon(Icons.touch_app_rounded, size: 15),
@@ -715,6 +707,36 @@ class _HomeWheelScreenState extends ConsumerState<HomeWheelScreen>
           ),
         ],
       ),
+    );
+  }
+
+  /// Banner persistente de nueva versión disponible en Hoy.
+  Widget _buildUpdateBanner() {
+    final release = _pendingUpdate!;
+    final updater = _pendingUpdater;
+    return LuaAlertCard(
+      level: LuaAlertLevel.informative,
+      icon: Icons.system_update_rounded,
+      title: 'Nueva versión disponible',
+      body: 'La versión ${release.version} de Lúa ya está lista para descargar.',
+      actions: [
+        LuaButton.primary(
+          label: 'Ver actualización',
+          icon: Icons.system_update_alt_rounded,
+          onPressed: () {
+            if (updater == null || !mounted) return;
+            showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              builder: (_) => UpdateSheet(release: release, updaterService: updater),
+            );
+          },
+        ),
+        LuaButton.text(
+          label: 'Ocultar',
+          onPressed: () => setState(() => _pendingUpdate = null),
+        ),
+      ],
     );
   }
 
