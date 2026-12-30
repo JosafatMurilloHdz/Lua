@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lúa — Seguimiento del ciclo menstrual con privacidad total</title>
+  <meta name="description" content="Lúa es una aplicación Android privada y sin publicidad para el seguimiento del ciclo menstrual, fertilidad, embarazo y bienestar femenino, con cifrado local y respaldo cifrado opcional en tu Google Drive personal." />
+  <style>
+    :root {
+      --bg: #fff9f7;
+      --surface: #ffffff;
+      --text: #2a2233;
+      --muted: #5d5468;
+      --coral: #ff6b81;
+      --lavender: #845ec2;
+      --teal: #2ec4b6;
+      --border: #f0e4e8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    header {
+      background: linear-gradient(135deg, #fff0f3 0%, #f4eeff 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 3.5rem 1.5rem 3rem;
+      text-align: center;
+    }
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 0 1.25rem;
+    }
+    .badge {
+      display: inline-block;
+      background: rgba(132, 94, 194, 0.12);
+      color: var(--lavender);
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 0.3rem 0.85rem;
+      border-radius: 999px;
+      margin-bottom: 1rem;
+    }
+    h1 {
+      margin: 0 0 0.75rem;
+      font-size: clamp(2rem, 4vw, 2.75rem);
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      max-width: 620px;
+      margin: 0 auto 1.75rem;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.75rem;
+    }
+    .btn {
+      display: inline-block;
+      padding: 0.7rem 1.3rem;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+    .btn-primary {
+      background: var(--coral);
+      color: #ffffff;
+    }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    main {
+      padding: 2.5rem 0 3.5rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1.25rem;
+      margin-bottom: 2rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.35rem;
+    }
+    .card h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1.1rem;
+      color: var(--text);
+    }
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .notice {
+      background: #ffffff;
+      border-left: 4px solid var(--lavender);
+      border-top: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem 1.25rem;
+      margin: 1.5rem 0;
+      font-size: 0.94rem;
+      color: var(--muted);
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 1.75rem 1.25rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer a {
+      color: var(--lavender);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <span class="badge">Aplicación Android · Privacidad local</span>
+      <h1>Lúa</h1>
+      <p class="subtitle">
+        Seguimiento personal del ciclo menstrual, fertilidad, embarazo y bienestar femenino.
+        Sin publicidad, sin suscripciones y sin servidores externos: tus datos siempre viven cifrados en tu dispositivo.
+      </p>
+      <div class="actions">
+        <a class="btn btn-primary" href="./privacidad.html">Política de Privacidad</a>
+        <a class="btn btn-secondary" href="https://github.com/JosafatMurilloHdz/Lua" rel="noopener noreferrer">Repositorio en GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="grid" aria-label="Características principales">
+      <article class="card">
+        <h2>Almacenamiento local cifrado</h2>
+        <p>
+          Toda tu información se guarda en tu teléfono mediante SQLCipher (AES-256) con llave resguardada en Android Keystore y acceso protegido por biometría o PIN.
+        </p>
+      </article>
+      <article class="card">
+        <h2>Respaldo opcional en tu Google Drive</h2>
+        <p>
+          Si lo activas, Lúa guarda copias cifradas (AES-256-GCM + Argon2id) únicamente en la carpeta privada de la app dentro de tu propio Google Drive (<code>appDataFolder</code>).
+        </p>
+      </article>
+      <article class="card">
+        <h2>100% sin conexión ni rastreadores</h2>
+        <p>
+          Lúa funciona sin internet, no recopila telemetría ni analíticas, y no comparte ni vende datos a terceros.
+        </p>
+      </article>
+    </section>
+
+    <div class="notice">
+      <strong>Aviso médico:</strong> Lúa es una herramienta de seguimiento personal y autoconocimiento. No constituye un método anticonceptivo certificado ni sustituye diagnósticos o consultas ginecológicas presenciales.
+    </div>
+
+    <section class="card">
+      <h2>Contacto y soporte</h2>
+      <p>
+        Si tienes dudas sobre la aplicación o sobre cómo se manejan tus respaldos cifrados, puedes escribir a
+        <a href="mailto:rainbowdash255xbox@gmail.com">rainbowdash255xbox@gmail.com</a>
+        o consultar nuestra <a href="./privacidad.html">Política de Privacidad</a>.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <p>
+        <strong>Lúa</strong> (<code>app.luaciclo.android</code>) ·
+        <a href="./privacidad.html">Política de Privacidad</a> ·
+        <a href="https://github.com/JosafatMurilloHdz/Lua" rel="noopener noreferrer">GitHub</a>
+      </p>
+    </div>
+  </footer>
+</body>
+</html>
